@@ -2,9 +2,9 @@
 
 Before making changes, read:
 
-1. `docs/KENT_CONSTITUTION.md`
-2. `docs/TECHNICAL_ARCHITECTURE.md`
-3. `docs/MVP_IMPLEMENTATION_PLAN.md`
+1. `KENT_CONSTITUTION.md`
+2. `TECHNICAL_ARCHITECTURE.md`
+3. `MVP_IMPLEMENTATION_PLAN.md`
 
 ## Priority of instructions
 
