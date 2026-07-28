@@ -1,29 +1,67 @@
-"""Tests for the minimal application flow."""
+"""Tests for application bootstrap and Telegram lifecycle."""
 
-import logging
-import socket
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from aiogram import Bot, Dispatcher
 
-from kent.application import run
+from kent.application import run_async
+from kent.bot.adapter import run_polling
 from kent.config import AppConfig
 
 
-def test_application_logs_startup(caplog: pytest.LogCaptureFixture) -> None:
-    config = AppConfig(app_env="test", log_level="INFO")
+@pytest.mark.asyncio
+async def test_application_builds_and_runs_transport_without_network() -> None:
+    bot = Mock(spec=Bot)
+    dispatcher = Mock(spec=Dispatcher)
+    config = AppConfig(telegram_bot_token="123456:secret")
 
-    with caplog.at_level(logging.INFO):
-        result = run(config)
+    with (
+        patch(
+            "kent.application.create_telegram", return_value=(bot, dispatcher)
+        ) as create,
+        patch("kent.application.run_polling", new=AsyncMock()) as polling,
+    ):
+        await run_async(config)
 
-    assert result is None
-    assert "Kent application started (environment=test)" in caplog.messages
+    create.assert_called_once_with("123456:secret")
+    polling.assert_awaited_once_with(bot, dispatcher)
 
 
-def test_application_makes_no_network_calls(monkeypatch: pytest.MonkeyPatch) -> None:
-    def reject_network(*args: object, **kwargs: object) -> None:
-        raise AssertionError("network access is not allowed in the foundation")
+@pytest.mark.asyncio
+async def test_application_rejects_missing_token_before_construction() -> None:
+    with (
+        patch("kent.application.create_telegram") as create,
+        pytest.raises(ValueError, match="TELEGRAM_BOT_TOKEN"),
+    ):
+        await run_async(AppConfig())
 
-    monkeypatch.setattr(socket, "create_connection", reject_network)
-    monkeypatch.setattr(socket.socket, "connect", reject_network)
+    create.assert_not_called()
 
-    run(AppConfig())
+
+@pytest.mark.asyncio
+async def test_polling_is_called_and_bot_session_is_closed() -> None:
+    bot = Mock(spec=Bot)
+    bot.session = Mock()
+    bot.session.close = AsyncMock()
+    dispatcher = Mock(spec=Dispatcher)
+    dispatcher.start_polling = AsyncMock()
+
+    await run_polling(bot, dispatcher)
+
+    dispatcher.start_polling.assert_awaited_once_with(bot, close_bot_session=False)
+    bot.session.close.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_bot_closes_when_polling_fails() -> None:
+    bot = Mock(spec=Bot)
+    bot.session = Mock()
+    bot.session.close = AsyncMock()
+    dispatcher = Mock(spec=Dispatcher)
+    dispatcher.start_polling = AsyncMock(side_effect=RuntimeError("poll failed"))
+
+    with pytest.raises(RuntimeError, match="poll failed"):
+        await run_polling(bot, dispatcher)
+
+    bot.session.close.assert_awaited_once_with()
