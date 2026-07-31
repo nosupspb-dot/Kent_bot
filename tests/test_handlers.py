@@ -2,11 +2,12 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from aiogram.types import ErrorEvent, Message, Update, User
+from aiogram.types import Chat, ErrorEvent, Message, Update, User
 
 from kent.bot.handlers import (
     create_router,
@@ -71,8 +72,8 @@ async def test_error_handler_logs_only_safe_metadata(
     answer = AsyncMock()
     message = Message(
         message_id=8,
-        date=0,
-        chat={"id": 42, "type": "private"},
+        date=datetime.now(UTC),
+        chat=Chat(id=42, type="private"),
         from_user=User(id=99, is_bot=False, first_name="Private Name"),
         text=private_text,
     )
