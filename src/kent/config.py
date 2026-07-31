@@ -3,7 +3,7 @@
 import logging
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _DEFAULT_APP_ENV = "development"
 _DEFAULT_LOG_LEVEL = "INFO"
@@ -16,6 +16,7 @@ class AppConfig:
 
     app_env: str = _DEFAULT_APP_ENV
     log_level: str = _DEFAULT_LOG_LEVEL
+    telegram_bot_token: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -23,6 +24,9 @@ class AppConfig:
         values = os.environ if environ is None else environ
         app_env = values.get("APP_ENV", _DEFAULT_APP_ENV)
         log_level = values.get("LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
+        telegram_bot_token = values.get("TELEGRAM_BOT_TOKEN")
+        if telegram_bot_token is not None:
+            telegram_bot_token = telegram_bot_token.strip() or None
 
         if log_level not in _VALID_LOG_LEVELS:
             allowed = ", ".join(sorted(_VALID_LOG_LEVELS))
@@ -30,4 +34,14 @@ class AppConfig:
                 f"Invalid LOG_LEVEL {log_level!r}; expected one of: {allowed}"
             )
 
-        return cls(app_env=app_env, log_level=log_level)
+        return cls(
+            app_env=app_env,
+            log_level=log_level,
+            telegram_bot_token=telegram_bot_token,
+        )
+
+    def require_telegram_bot_token(self) -> str:
+        """Return the Telegram token or fail before transport construction."""
+        if self.telegram_bot_token is None:
+            raise ValueError("TELEGRAM_BOT_TOKEN is required and must not be empty")
+        return self.telegram_bot_token
