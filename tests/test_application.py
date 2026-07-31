@@ -1,5 +1,6 @@
 """Tests for application bootstrap and Telegram lifecycle."""
 
+from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -47,7 +48,7 @@ async def test_polling_is_called_and_bot_session_is_closed() -> None:
     dispatcher = Mock(spec=Dispatcher)
     dispatcher.start_polling = AsyncMock()
 
-    await run_polling(bot, dispatcher)
+    await run_polling(cast(Bot, bot), cast(Dispatcher, dispatcher))
 
     dispatcher.start_polling.assert_awaited_once_with(bot, close_bot_session=False)
     bot.session.close.assert_awaited_once_with()
@@ -62,6 +63,6 @@ async def test_bot_closes_when_polling_fails() -> None:
     dispatcher.start_polling = AsyncMock(side_effect=RuntimeError("poll failed"))
 
     with pytest.raises(RuntimeError, match="poll failed"):
-        await run_polling(bot, dispatcher)
+        await run_polling(cast(Bot, bot), cast(Dispatcher, dispatcher))
 
     bot.session.close.assert_awaited_once_with()
