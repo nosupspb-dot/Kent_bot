@@ -51,15 +51,26 @@ class ConversationBufferService:
 class ScheduledJobService:
     """Expose durable job claiming and bounded retry as short transactions."""
 
-    def __init__(self, database: Database, jobs: ScheduledJobRepository) -> None:
+    def __init__(
+        self,
+        database: Database,
+        jobs: ScheduledJobRepository,
+        *,
+        lease_duration: timedelta = timedelta(minutes=5),
+    ) -> None:
         self._database = database
         self._jobs = jobs
+        self._lease_duration = lease_duration
 
     def claim_due(self, now: datetime | None = None) -> QueueItem | None:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            return self._jobs.claim_due(connection, now=current.isoformat())
+            return self._jobs.claim_due(
+                connection,
+                now=current.isoformat(),
+                stale_before=(current - self._lease_duration).isoformat(),
+            )
 
     def finish(self, job_id: int, now: datetime | None = None) -> None:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -82,9 +93,16 @@ class ScheduledJobService:
 class OutboxService:
     """Keep transport-ready responses durable until confirmed as sent."""
 
-    def __init__(self, database: Database, outbox: OutboxRepository) -> None:
+    def __init__(
+        self,
+        database: Database,
+        outbox: OutboxRepository,
+        *,
+        lease_duration: timedelta = timedelta(minutes=5),
+    ) -> None:
         self._database = database
         self._outbox = outbox
+        self._lease_duration = lease_duration
 
     def enqueue(
         self,
@@ -110,7 +128,11 @@ class OutboxService:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            return self._outbox.claim(connection, now=current.isoformat())
+            return self._outbox.claim(
+                connection,
+                now=current.isoformat(),
+                stale_before=(current - self._lease_duration).isoformat(),
+            )
 
     def confirm_sent(
         self,

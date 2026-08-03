@@ -108,6 +108,45 @@ def test_future_job_survives_reopening_database(tmp_path: Path) -> None:
     assert claimed.payload == '{"buffer_id":1}'
 
 
+def test_stale_processing_job_is_reclaimed_after_restart(tmp_path: Path) -> None:
+    database, user_id = database_with_user(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    with database.connect() as connection:
+        message_id = add_inbound_message(connection, user_id, 1, now)
+    ConversationBufferService(database, ConversationBufferRepository()).append(
+        user_id=user_id, message_id=message_id, message_at=now, now=now
+    )
+    first_worker = ScheduledJobService(
+        database,
+        ScheduledJobRepository(),
+        lease_duration=timedelta(seconds=30),
+    )
+    first_claim = first_worker.claim_due(now + timedelta(seconds=2))
+    assert first_claim is not None
+    assert first_claim.attempts == 1
+
+    reopened = Database(str(tmp_path / "kent.db"))
+    reopened.initialize()
+    restarted_worker = ScheduledJobService(
+        reopened,
+        ScheduledJobRepository(),
+        lease_duration=timedelta(seconds=30),
+    )
+    assert restarted_worker.claim_due(now + timedelta(seconds=31)) is None
+    reclaimed = restarted_worker.claim_due(now + timedelta(seconds=33))
+    assert reclaimed is not None
+    assert reclaimed.id == first_claim.id
+    assert reclaimed.attempts == 2
+
+    restarted_worker.finish(reclaimed.id, now + timedelta(seconds=34))
+    with reopened.connect() as connection:
+        row = connection.execute(
+            "SELECT status, locked_at FROM scheduled_jobs WHERE id = ?",
+            (reclaimed.id,),
+        ).fetchone()
+    assert tuple(row) == ("sent", None)
+
+
 def test_outbox_is_idempotent_and_waits_for_confirmation(tmp_path: Path) -> None:
     database, user_id = database_with_user(tmp_path)
     outbox = OutboxService(database, OutboxRepository())
@@ -162,3 +201,38 @@ def test_outbox_retry_is_bounded_and_records_only_error_type(tmp_path: Path) -> 
             "SELECT status, attempts, last_error_type FROM outbox_messages"
         ).fetchone()
     assert tuple(row) == ("failed", 3, "RuntimeError")
+
+
+def test_stale_processing_outbox_is_reclaimed_after_restart(tmp_path: Path) -> None:
+    database, user_id = database_with_user(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    first_worker = OutboxService(
+        database, OutboxRepository(), lease_duration=timedelta(seconds=30)
+    )
+    outbox_id = first_worker.enqueue(
+        user_id=user_id, text="Bonjour", idempotency_key="reply:restart", now=now
+    )
+    first_claim = first_worker.claim(now)
+    assert first_claim is not None
+    assert first_claim.attempts == 1
+
+    reopened = Database(str(tmp_path / "kent.db"))
+    reopened.initialize()
+    restarted_worker = OutboxService(
+        reopened, OutboxRepository(), lease_duration=timedelta(seconds=30)
+    )
+    assert restarted_worker.claim(now + timedelta(seconds=29)) is None
+    reclaimed = restarted_worker.claim(now + timedelta(seconds=31))
+    assert reclaimed is not None
+    assert reclaimed.id == outbox_id
+    assert reclaimed.attempts == 2
+
+    restarted_worker.confirm_sent(
+        reclaimed.id, telegram_message_id=901, now=now + timedelta(seconds=32)
+    )
+    with reopened.connect() as connection:
+        row = connection.execute(
+            "SELECT status, locked_at FROM outbox_messages WHERE id = ?",
+            (reclaimed.id,),
+        ).fetchone()
+    assert tuple(row) == ("sent", None)

@@ -91,15 +91,31 @@ class ScheduledJobRepository:
     """Claim due work atomically and apply bounded retry transitions."""
 
     def claim_due(
-        self, connection: sqlite3.Connection, *, now: str
+        self, connection: sqlite3.Connection, *, now: str, stale_before: str
     ) -> QueueItem | None:
+        connection.execute(
+            """UPDATE scheduled_jobs
+            SET status = 'failed', locked_at = NULL, updated_at = ?
+            WHERE status = 'processing' AND locked_at <= ?
+                AND attempts >= max_attempts""",
+            (now, stale_before),
+        )
+        connection.execute(
+            """UPDATE conversation_buffers SET state = 'failed', updated_at = ?
+            WHERE state = 'processing' AND scheduled_job_id IN (
+                SELECT id FROM scheduled_jobs WHERE status = 'failed')""",
+            (now,),
+        )
         row = connection.execute(
             """UPDATE scheduled_jobs SET status = 'processing', locked_at = ?,
                 attempts = attempts + 1, updated_at = ?
             WHERE id = (SELECT id FROM scheduled_jobs
-                WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, id LIMIT 1)
+                WHERE attempts < max_attempts AND (
+                    (status = 'pending' AND due_at <= ?)
+                    OR (status = 'processing' AND locked_at <= ?)
+                ) ORDER BY due_at, id LIMIT 1)
             RETURNING id, user_id, payload_json, attempts""",
-            (now, now, now),
+            (now, now, now, stale_before),
         ).fetchone()
         if row is not None:
             connection.execute(
@@ -174,14 +190,27 @@ class OutboxRepository:
             raise RuntimeError("Outbox enqueue did not return an id")
         return int(row[0])
 
-    def claim(self, connection: sqlite3.Connection, *, now: str) -> QueueItem | None:
+    def claim(
+        self, connection: sqlite3.Connection, *, now: str, stale_before: str
+    ) -> QueueItem | None:
+        connection.execute(
+            """UPDATE outbox_messages
+            SET status = 'failed', locked_at = NULL, updated_at = ?
+            WHERE status = 'processing' AND locked_at <= ?
+                AND attempts >= max_attempts""",
+            (now, stale_before),
+        )
         row = connection.execute(
             """UPDATE outbox_messages
                 SET status = 'processing', attempts = attempts + 1,
-                updated_at = ? WHERE id = (SELECT id FROM outbox_messages
-                WHERE status = 'pending' ORDER BY created_at, id LIMIT 1)
+                locked_at = ?, updated_at = ?
+                WHERE id = (SELECT id FROM outbox_messages
+                WHERE attempts < max_attempts AND (
+                    status = 'pending'
+                    OR (status = 'processing' AND locked_at <= ?)
+                ) ORDER BY created_at, id LIMIT 1)
             RETURNING id, user_id, text, attempts""",
-            (now,),
+            (now, now, stale_before),
         ).fetchone()
         return (
             None
@@ -199,7 +228,7 @@ class OutboxRepository:
     ) -> None:
         connection.execute(
             """UPDATE outbox_messages SET status = 'sent', sent_at = ?,
-            telegram_message_id = ?, updated_at = ?
+            telegram_message_id = ?, locked_at = NULL, updated_at = ?
             WHERE id = ? AND status = 'processing'""",
             (now, telegram_message_id, now, outbox_id),
         )
@@ -216,7 +245,7 @@ class OutboxRepository:
             """UPDATE outbox_messages
             SET status = CASE
                     WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
-                last_error_type = ?, updated_at = ?
+                locked_at = NULL, last_error_type = ?, updated_at = ?
             WHERE id = ? AND status = 'processing'""",
             (error_type, now, outbox_id),
         )

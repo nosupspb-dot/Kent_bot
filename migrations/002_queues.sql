@@ -52,6 +52,7 @@ CREATE TABLE outbox_messages (
         CHECK(status IN ('pending', 'processing', 'sent', 'failed')),
     attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
     max_attempts INTEGER NOT NULL DEFAULT 3 CHECK(max_attempts > 0),
+    locked_at TEXT,
     idempotency_key TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -62,4 +63,6 @@ CREATE TABLE outbox_messages (
 
 CREATE INDEX idx_outbox_messages_status_created_at
     ON outbox_messages(status, created_at);
+CREATE INDEX idx_outbox_messages_status_locked_at
+    ON outbox_messages(status, locked_at);
 CREATE INDEX idx_outbox_messages_user_id ON outbox_messages(user_id);
