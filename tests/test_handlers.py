@@ -24,7 +24,6 @@ from kent.bot.messages import (
     HELP_MESSAGE,
     START_MESSAGE,
     STATUS_MESSAGE,
-    TEXT_MESSAGE,
     UNSUPPORTED_MESSAGE,
 )
 
@@ -42,7 +41,6 @@ def fake_message() -> tuple[Message, AsyncMock]:
         (start_handler, START_MESSAGE),
         (help_handler, HELP_MESSAGE),
         (status_handler, STATUS_MESSAGE),
-        (text_handler, TEXT_MESSAGE),
         (unsupported_handler, UNSUPPORTED_MESSAGE),
     ],
 )
@@ -61,6 +59,12 @@ def test_router_registers_all_handlers() -> None:
 
     assert len(router.message.handlers) == 5
     assert len(router.errors.handlers) == 1
+
+
+def test_text_handler_does_not_send_immediate_placeholder() -> None:
+    message, answer = fake_message()
+    assert asyncio.run(text_handler(message)) is None
+    answer.assert_not_awaited()
 
 
 def test_error_handler_logs_only_safe_metadata(

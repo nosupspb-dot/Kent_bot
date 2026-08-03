@@ -11,7 +11,6 @@ from kent.bot.messages import (
     HELP_MESSAGE,
     START_MESSAGE,
     STATUS_MESSAGE,
-    TEXT_MESSAGE,
     UNSUPPORTED_MESSAGE,
 )
 
@@ -28,14 +27,16 @@ async def help_handler(message: Message) -> Message:
     return await message.answer(HELP_MESSAGE)
 
 
-async def status_handler(message: Message) -> Message:
-    """Report transport-only status."""
-    return await message.answer(STATUS_MESSAGE)
+async def status_handler(
+    message: Message, status_text: str = STATUS_MESSAGE
+) -> Message:
+    """Report transport, persistence and configured AI status safely."""
+    return await message.answer(status_text)
 
 
-async def text_handler(message: Message) -> Message:
-    """Acknowledge non-empty text without echoing it."""
-    return await message.answer(TEXT_MESSAGE)
+async def text_handler(message: Message) -> None:
+    """Leave ordinary text delivery to the durable conversation pipeline."""
+    return None
 
 
 async def unsupported_handler(message: Message) -> Message:

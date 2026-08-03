@@ -39,5 +39,8 @@ jobs:
       - name: Type-check tests
         run: mypy tests
 
+      - name: Compile source and tests
+        run: python -m compileall -q src tests
+
       - name: Check package imports
         run: python -c "import kent; import kent.bot"

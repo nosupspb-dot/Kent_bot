@@ -12,11 +12,17 @@ HELP_MESSAGE = """Доступные команды:
 
 Полноценный разговорный модуль появится на следующем этапе."""
 
-STATUS_MESSAGE = """Kent Telegram transport is running.
-AI dialogue: not connected.
-Memory: not connected."""
 
-TEXT_MESSAGE = "Сообщение получено. Разговорный модуль Кента ещё подключается."
+def status_message(*, ai_configured: bool, model: str) -> str:
+    """Build a safe status report which never contains credentials."""
+    ai = f"подключён (модель: {model})" if ai_configured else "не настроен"
+    return f"""Telegram: работает.
+SQLite: работает.
+AI: {ai}.
+Память, обучение и жизнь Кента пока не реализованы полностью."""
+
+
+STATUS_MESSAGE = status_message(ai_configured=False, model="gpt-5-mini")
 
 UNSUPPORTED_MESSAGE = "Текущая версия работает только с текстовыми сообщениями."
 

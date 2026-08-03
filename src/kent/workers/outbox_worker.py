@@ -1,0 +1,61 @@
+"""Deliver durable outbox messages through Telegram."""
+
+import asyncio
+import logging
+
+from aiogram import Bot
+
+from kent.db import Database
+from kent.repositories import OutboxRepository
+from kent.services import OutboxService
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class MissingTelegramChatError(RuntimeError):
+    """The persisted user has no Telegram delivery destination."""
+
+
+class OutboxWorker:
+    """Send claimed outbox entries and confirm only acknowledged deliveries."""
+
+    def __init__(
+        self, database: Database, bot: Bot, *, poll_interval: float = 0.5
+    ) -> None:
+        self._database = database
+        self._bot = bot
+        self._poll_interval = poll_interval
+        self._outbox = OutboxService(database, OutboxRepository())
+
+    async def process_once(self) -> bool:
+        """Deliver at most one outbox item, applying bounded retry on failure."""
+        item = self._outbox.claim()
+        if item is None:
+            return False
+        try:
+            with self._database.connect() as connection:
+                row = connection.execute(
+                    "SELECT telegram_chat_id FROM users WHERE id = ?", (item.user_id,)
+                ).fetchone()
+            if row is None or row[0] is None:
+                raise MissingTelegramChatError("telegram chat id is unavailable")
+            sent = await self._bot.send_message(chat_id=int(row[0]), text=item.payload)
+            self._outbox.confirm_sent(item.id, telegram_message_id=sent.message_id)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exception:
+            self._outbox.fail(item.id, exception)
+            _LOGGER.warning(
+                "outbox delivery failed (outbox_id=%s, error_type=%s)",
+                item.id,
+                type(exception).__name__,
+            )
+            return True
+
+    async def run(self) -> None:
+        """Poll at a bounded rate until cancelled."""
+        while True:
+            processed = await self.process_once()
+            if not processed:
+                await asyncio.sleep(self._poll_interval)

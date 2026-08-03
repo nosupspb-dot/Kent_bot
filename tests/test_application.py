@@ -27,7 +27,7 @@ def test_application_builds_and_runs_transport_without_network() -> None:
     ):
         asyncio.run(run_async(config))
 
-    create.assert_called_once_with("123456:secret", ANY)
+    create.assert_called_once_with("123456:secret", ANY, status_text=ANY)
     polling.assert_awaited_once_with(bot, dispatcher)
 
 

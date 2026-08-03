@@ -80,7 +80,7 @@ def test_initialization_applies_named_sql_migration_and_enables_wal(
             for row in connection.execute(
                 "SELECT filename FROM schema_migrations ORDER BY filename"
             )
-        ] == ["001_core.sql", "002_queues.sql"]
+        ] == ["001_core.sql", "002_queues.sql", "003_ai.sql"]
         assert table_columns(connection, "users") == [
             "id",
             "telegram_user_id",
@@ -90,6 +90,7 @@ def test_initialization_applies_named_sql_migration_and_enables_wal(
             "language_code",
             "created_at",
             "updated_at",
+            "telegram_chat_id",
         ]
         assert table_columns(connection, "telegram_updates") == [
             "update_id",
