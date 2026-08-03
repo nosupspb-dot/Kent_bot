@@ -17,9 +17,9 @@ class MessageRepository:
         text: str | None,
         telegram_message_id: int | None,
         created_at: str,
-    ) -> None:
+    ) -> int:
         """Persist one inbound or outbound Telegram message."""
-        connection.execute(
+        cursor = connection.execute(
             """INSERT INTO messages(
                 user_id, telegram_update_id, direction, message_type, text,
                 telegram_message_id, created_at
@@ -34,3 +34,6 @@ class MessageRepository:
                 created_at,
             ),
         )
+        if cursor.lastrowid is None:
+            raise RuntimeError("Message insert did not return an id")
+        return cursor.lastrowid

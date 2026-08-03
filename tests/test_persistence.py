@@ -14,6 +14,7 @@ from kent.bot.middleware import PersistUpdateMiddleware
 from kent.db import Database
 from kent.db.migrations import apply_migrations
 from kent.repositories import (
+    ConversationBufferRepository,
     MessageRepository,
     TelegramUpdateRepository,
     UserRepository,
@@ -25,7 +26,11 @@ def make_service(path: Path) -> tuple[Database, IncomingMessageService]:
     database = Database(str(path))
     database.initialize()
     return database, IncomingMessageService(
-        database, UserRepository(), TelegramUpdateRepository(), MessageRepository()
+        database,
+        UserRepository(),
+        TelegramUpdateRepository(),
+        MessageRepository(),
+        ConversationBufferRepository(),
     )
 
 
@@ -70,10 +75,12 @@ def test_initialization_applies_named_sql_migration_and_enables_wal(
 
     with database.connect() as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert (
-            connection.execute("SELECT filename FROM schema_migrations").fetchone()[0]
-            == "001_core.sql"
-        )
+        assert [
+            row[0]
+            for row in connection.execute(
+                "SELECT filename FROM schema_migrations ORDER BY filename"
+            )
+        ] == ["001_core.sql", "002_queues.sql"]
         assert table_columns(connection, "users") == [
             "id",
             "telegram_user_id",
