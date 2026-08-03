@@ -1,12 +1,13 @@
 """Transactional persistence around Telegram update handling."""
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from aiogram.types import Message, Update
 
 from kent.db import Database
 from kent.repositories import (
+    ConversationBufferRepository,
     MessageRepository,
     TelegramUpdateRepository,
     UserRepository,
@@ -22,11 +23,13 @@ class IncomingMessageService:
         users: UserRepository,
         updates: TelegramUpdateRepository,
         messages: MessageRepository,
+        buffers: ConversationBufferRepository,
     ) -> None:
         self._database = database
         self._users = users
         self._updates = updates
         self._messages = messages
+        self._buffers = buffers
 
     def register(self, update: Update) -> bool:
         """Persist an update and inbound text; return false for a duplicate id."""
@@ -56,7 +59,7 @@ class IncomingMessageService:
                     updated_at=now,
                 )
                 if message is not None and message.text is not None:
-                    self._messages.add(
+                    message_id = self._messages.add(
                         connection,
                         user_id=user_id,
                         telegram_update_id=update.update_id,
@@ -65,6 +68,15 @@ class IncomingMessageService:
                         text=message.text,
                         telegram_message_id=message.message_id,
                         created_at=message.date.astimezone(UTC).isoformat(),
+                    )
+                    current = datetime.now(UTC)
+                    self._buffers.append(
+                        connection,
+                        user_id=user_id,
+                        message_id=message_id,
+                        message_at=message.date.astimezone(UTC).isoformat(),
+                        due_at=(current + timedelta(seconds=2)).isoformat(),
+                        now=current.isoformat(),
                     )
         return True
 

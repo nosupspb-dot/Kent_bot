@@ -57,7 +57,9 @@ with the normal process interrupt; the bot session is closed during shutdown.
 The database is created and migrated automatically at startup. SQLite uses WAL
 mode and stores Telegram users, update ids, and incoming text messages. The
 transport does not yet conduct an AI conversation. OpenAI integration, memory,
-queues, scheduling, buffering, and outbox delivery are intentionally absent.
+dialogue is intentionally absent. Incoming text is combined in a durable conversation
+buffer, future work is kept in `scheduled_jobs`, and ready responses can remain in
+`outbox_messages` until Telegram delivery is confirmed.
 
 ## Quality checks
 
