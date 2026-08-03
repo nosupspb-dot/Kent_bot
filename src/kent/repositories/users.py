@@ -11,6 +11,7 @@ class UserRepository:
         connection: sqlite3.Connection,
         *,
         telegram_user_id: int,
+        telegram_chat_id: int,
         username: str | None,
         first_name: str,
         last_name: str | None,
@@ -21,13 +22,14 @@ class UserRepository:
         row = connection.execute(
             """INSERT INTO users(
                 telegram_user_id, username, first_name, last_name, language_code,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                telegram_chat_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(telegram_user_id) DO UPDATE SET
                 username = excluded.username,
                 first_name = excluded.first_name,
                 last_name = excluded.last_name,
                 language_code = excluded.language_code,
+                telegram_chat_id = excluded.telegram_chat_id,
                 updated_at = excluded.updated_at
             RETURNING id""",
             (
@@ -36,6 +38,7 @@ class UserRepository:
                 first_name,
                 last_name,
                 language_code,
+                telegram_chat_id,
                 updated_at,
                 updated_at,
             ),

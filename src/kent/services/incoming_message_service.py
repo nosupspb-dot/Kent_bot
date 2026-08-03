@@ -52,6 +52,9 @@ class IncomingMessageService:
                 user_id = self._users.upsert(
                     connection,
                     telegram_user_id=telegram_user.id,
+                    telegram_chat_id=message.chat.id
+                    if message is not None
+                    else telegram_user.id,
                     username=telegram_user.username,
                     first_name=telegram_user.first_name,
                     last_name=telegram_user.last_name,
@@ -70,14 +73,15 @@ class IncomingMessageService:
                         created_at=message.date.astimezone(UTC).isoformat(),
                     )
                     current = datetime.now(UTC)
-                    self._buffers.append(
-                        connection,
-                        user_id=user_id,
-                        message_id=message_id,
-                        message_at=message.date.astimezone(UTC).isoformat(),
-                        due_at=(current + timedelta(seconds=2)).isoformat(),
-                        now=current.isoformat(),
-                    )
+                    if not message.text.lstrip().startswith("/"):
+                        self._buffers.append(
+                            connection,
+                            user_id=user_id,
+                            message_id=message_id,
+                            message_at=message.date.astimezone(UTC).isoformat(),
+                            due_at=(current + timedelta(seconds=2)).isoformat(),
+                            now=current.isoformat(),
+                        )
         return True
 
     def complete(self, update: Update, response: Message | None) -> None:

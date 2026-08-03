@@ -1,9 +1,9 @@
 # Kent
 
 Kent is an **AI French companion**: a persistent French friend and character rather
-than a conventional tutor or generic assistant. The repository currently provides
-the engineering foundation, a minimal Telegram transport, and reliable SQLite
-persistence for incoming updates. AI dialogue and memory are **not connected yet**.
+than a conventional tutor or generic assistant. This repository provides the first
+live AI dialogue pipeline. Long-term memory, learning, and Kent's simulated life are
+not implemented yet.
 
 ## Requirements and installation
 
@@ -17,8 +17,8 @@ python -m pip install --upgrade pip
 python -m pip install -e '.[dev]'
 ```
 
-Runtime dependency: `aiogram` 3.x. Development dependencies are pytest,
-pytest-asyncio, Ruff, and mypy.
+Runtime dependencies are `aiogram` 3.x and the official `openai` Python SDK.
+Development dependencies are pytest, pytest-asyncio, Ruff, and mypy.
 
 ## Configuration
 
@@ -31,46 +31,51 @@ loaded by the application.
 | `LOG_LEVEL` | `INFO` | Standard Python logging level |
 | `TELEGRAM_BOT_TOKEN` | none | Required Telegram bot token |
 | `KENT_DATABASE_PATH` | `data/kent.db` | SQLite database file |
+| `OPENAI_API_KEY` | none | OpenAI secret; AI worker is disabled when absent |
+| `OPENAI_MODEL` | `gpt-5-mini` | Responses API model |
 
-Copy `.env.example` for a local template. **Never commit `.env`, the bot token,
-other secrets, or user data.** Export values in the shell before starting:
+Copy `.env.example` for a local template. **Never commit `.env`, tokens, API keys,
+or user data.** Export values in the shell before starting:
 
 ```bash
 export APP_ENV=development
 export LOG_LEVEL=INFO
 export TELEGRAM_BOT_TOKEN='replace-with-a-private-token'
+export OPENAI_API_KEY='replace-with-a-private-key'
+export OPENAI_MODEL='gpt-5-mini'
 python -m kent
 ```
 
 The process uses asynchronous Telegram **long polling**, not a webhook. Stop it
-with the normal process interrupt; the bot session is closed during shutdown.
+with the normal process interrupt; Telegram and OpenAI clients and background
+workers are closed during shutdown.
 
-## Telegram behavior
+## Telegram and AI behavior
 
-- `/start` — an honest introduction to the unfinished AI-character product.
-- `/help` — available commands and the current development stage.
-- `/status` — transport, AI dialogue, and memory connection status.
-- Non-empty text is stored before it receives a temporary technical acknowledgement.
+- `/start`, `/help`, and `/status` respond immediately and never call OpenAI.
+- Ordinary text is stored and buffered; quick messages produce one AI reply after
+  the quiet period.
 - Attachments receive a text-only notice and are not downloaded.
-- Every Telegram update id is stored and duplicate update ids are not dispatched again.
+- Duplicate Telegram update ids are discarded before dispatch.
+- Telegram handlers never call OpenAI directly. A conversation worker claims due
+  jobs, calls the Responses API with `store=False`, and atomically puts the reply in
+  the durable outbox. A separate worker sends it and records Telegram confirmation.
+- The API key is read only from the environment and is never stored or logged.
 
-The database is created and migrated automatically at startup. SQLite uses WAL
-mode and stores Telegram users, update ids, and incoming text messages. The
-transport does not yet conduct an AI conversation. OpenAI integration, memory,
-dialogue is intentionally absent. Incoming text is combined in a durable conversation
-buffer, future work is kept in `scheduled_jobs`, and ready responses can remain in
-`outbox_messages` until Telegram delivery is confirmed.
+The database is created and migrated automatically at startup. SQLite uses WAL.
+Generation metadata contains model, response id, token usage, status, and safe
+exception type only—not prompts, secrets, full exceptions, or internal reasoning.
 
 ## Quality checks
 
-All tests use mocks or controlled objects and require neither internet access nor
-a real Telegram token.
+All OpenAI and Telegram tests use mocks and require no real network or credentials.
 
 ```bash
 pytest
+ruff format --check .
 ruff check .
 mypy src
 mypy tests
+python -m compileall -q src tests
 git diff --check
-python -c "import kent; import kent.bot"
 ```

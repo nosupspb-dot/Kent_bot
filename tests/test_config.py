@@ -10,6 +10,8 @@ def test_config_uses_defaults() -> None:
         app_env="development",
         log_level="INFO",
         telegram_bot_token=None,
+        openai_api_key=None,
+        openai_model="gpt-5-mini",
         kent_database_path="data/kent.db",
     )
 
@@ -21,6 +23,8 @@ def test_config_reads_environment() -> None:
             "LOG_LEVEL": "debug",
             "TELEGRAM_BOT_TOKEN": "123456:secret",
             "KENT_DATABASE_PATH": "/tmp/kent-test.db",
+            "OPENAI_API_KEY": "sk-private",
+            "OPENAI_MODEL": "gpt-test",
         }
     )
 
@@ -28,6 +32,8 @@ def test_config_reads_environment() -> None:
     assert config.log_level == "DEBUG"
     assert config.telegram_bot_token == "123456:secret"
     assert config.kent_database_path == "/tmp/kent-test.db"
+    assert config.openai_api_key == "sk-private"
+    assert config.openai_model == "gpt-test"
 
 
 @pytest.mark.parametrize("value", ["", "   "])
@@ -50,6 +56,11 @@ def test_config_repr_never_contains_token() -> None:
     token = "123456:very-secret-token"
 
     assert token not in repr(AppConfig.from_env({"TELEGRAM_BOT_TOKEN": token}))
+
+
+def test_openai_key_never_appears_in_config_repr() -> None:
+    key = "sk-extremely-private"
+    assert key not in repr(AppConfig.from_env({"OPENAI_API_KEY": key}))
 
 
 def test_config_rejects_invalid_log_level() -> None:

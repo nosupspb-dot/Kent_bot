@@ -3,7 +3,9 @@
 import asyncio
 import logging
 
+from kent.ai import OpenAIClient
 from kent.bot.adapter import create_telegram, run_polling
+from kent.bot.messages import status_message
 from kent.config import AppConfig
 from kent.db import Database
 from kent.repositories import (
@@ -13,6 +15,7 @@ from kent.repositories import (
     UserRepository,
 )
 from kent.services import IncomingMessageService
+from kent.workers import ConversationWorker, OutboxWorker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,8 +33,37 @@ async def run_async(config: AppConfig) -> None:
         MessageRepository(),
         ConversationBufferRepository(),
     )
-    bot, dispatcher = create_telegram(token, service)
-    await run_polling(bot, dispatcher)
+    bot, dispatcher = create_telegram(
+        token,
+        service,
+        status_text=status_message(
+            ai_configured=config.openai_api_key is not None, model=config.openai_model
+        ),
+    )
+    ai_client: OpenAIClient | None = None
+    tasks: list[asyncio.Task[None]] = []
+    try:
+        if config.openai_api_key is not None:
+            ai_client = OpenAIClient(
+                config.require_openai_api_key(), config.openai_model
+            )
+            tasks.append(
+                asyncio.create_task(
+                    ConversationWorker(database, ai_client, config.openai_model).run(),
+                    name="conversation-worker",
+                )
+            )
+        tasks.append(
+            asyncio.create_task(OutboxWorker(database, bot).run(), name="outbox-worker")
+        )
+        await run_polling(bot, dispatcher)
+    finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if ai_client is not None:
+            await ai_client.close()
 
 
 def run(config: AppConfig) -> None:

@@ -12,11 +12,12 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def create_telegram(
-    token: str, incoming_service: IncomingMessageService
+    token: str, incoming_service: IncomingMessageService, *, status_text: str
 ) -> tuple[Bot, Dispatcher]:
     """Construct isolated Telegram SDK objects and register handlers."""
     bot = Bot(token=token)
     dispatcher = Dispatcher()
+    dispatcher["status_text"] = status_text
     dispatcher.update.outer_middleware(PersistUpdateMiddleware(incoming_service))
     dispatcher.include_router(create_router())
     return bot, dispatcher
