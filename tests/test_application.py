@@ -1,7 +1,7 @@
 """Tests for application bootstrap and Telegram lifecycle."""
 
 from typing import cast
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -25,7 +25,7 @@ async def test_application_builds_and_runs_transport_without_network() -> None:
     ):
         await run_async(config)
 
-    create.assert_called_once_with("123456:secret")
+    create.assert_called_once_with("123456:secret", ANY)
     polling.assert_awaited_once_with(bot, dispatcher)
 
 

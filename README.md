@@ -2,8 +2,8 @@
 
 Kent is an **AI French companion**: a persistent French friend and character rather
 than a conventional tutor or generic assistant. The repository currently provides
-the engineering foundation and a minimal Telegram transport. AI dialogue, memory,
-and a database are **not connected yet**.
+the engineering foundation, a minimal Telegram transport, and reliable SQLite
+persistence for incoming updates. AI dialogue and memory are **not connected yet**.
 
 ## Requirements and installation
 
@@ -30,6 +30,7 @@ loaded by the application.
 | `APP_ENV` | `development` | Name of the running environment |
 | `LOG_LEVEL` | `INFO` | Standard Python logging level |
 | `TELEGRAM_BOT_TOKEN` | none | Required Telegram bot token |
+| `DATABASE_PATH` | `data/kent.db` | SQLite database file |
 
 Copy `.env.example` for a local template. **Never commit `.env`, the bot token,
 other secrets, or user data.** Export values in the shell before starting:
@@ -49,11 +50,14 @@ with the normal process interrupt; the bot session is closed during shutdown.
 - `/start` — an honest introduction to the unfinished AI-character product.
 - `/help` — available commands and the current development stage.
 - `/status` — transport, AI dialogue, and memory connection status.
-- Non-empty text receives a temporary technical acknowledgement.
+- Non-empty text is stored before it receives a temporary technical acknowledgement.
 - Attachments receive a text-only notice and are not downloaded.
+- Every Telegram update id is stored and duplicate update ids are not dispatched again.
 
-The transport does not yet conduct an AI conversation, store messages, or retain
-users. OpenAI integration and database persistence are intentionally absent.
+The database is created and migrated automatically at startup. SQLite uses WAL
+mode and stores Telegram users, update ids, and incoming text messages. The
+transport does not yet conduct an AI conversation. OpenAI integration, memory,
+queues, scheduling, buffering, and outbox delivery are intentionally absent.
 
 ## Quality checks
 

@@ -5,14 +5,19 @@ import logging
 from aiogram import Bot, Dispatcher
 
 from kent.bot.handlers import create_router
+from kent.bot.middleware import PersistUpdateMiddleware
+from kent.services import IncomingMessageService
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def create_telegram(token: str) -> tuple[Bot, Dispatcher]:
+def create_telegram(
+    token: str, incoming_service: IncomingMessageService
+) -> tuple[Bot, Dispatcher]:
     """Construct isolated Telegram SDK objects and register handlers."""
     bot = Bot(token=token)
     dispatcher = Dispatcher()
+    dispatcher.update.outer_middleware(PersistUpdateMiddleware(incoming_service))
     dispatcher.include_router(create_router())
     return bot, dispatcher
 

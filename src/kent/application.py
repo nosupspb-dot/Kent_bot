@@ -5,6 +5,13 @@ import logging
 
 from kent.bot.adapter import create_telegram, run_polling
 from kent.config import AppConfig
+from kent.db import Database
+from kent.repositories import (
+    MessageRepository,
+    TelegramUpdateRepository,
+    UserRepository,
+)
+from kent.services import IncomingMessageService
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -12,7 +19,13 @@ _LOGGER = logging.getLogger(__name__)
 async def run_async(config: AppConfig) -> None:
     """Build and run the Telegram application."""
     _LOGGER.info("Telegram application starting")
-    bot, dispatcher = create_telegram(config.require_telegram_bot_token())
+    token = config.require_telegram_bot_token()
+    database = Database(config.database_path)
+    database.initialize()
+    service = IncomingMessageService(
+        database, UserRepository(), TelegramUpdateRepository(), MessageRepository()
+    )
+    bot, dispatcher = create_telegram(token, service)
     await run_polling(bot, dispatcher)
 
 
