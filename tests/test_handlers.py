@@ -1,7 +1,8 @@
 """Offline tests for Telegram handlers and safe error handling."""
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
@@ -35,7 +36,6 @@ def fake_message() -> tuple[Message, AsyncMock]:
     return cast(Message, message), answer
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("handler", "expected"),
     [
@@ -46,12 +46,12 @@ def fake_message() -> tuple[Message, AsyncMock]:
         (unsupported_handler, UNSUPPORTED_MESSAGE),
     ],
 )
-async def test_message_handlers_send_fixed_safe_reply(
-    handler: Callable[[Message], Awaitable[None]], expected: str
+def test_message_handlers_send_fixed_safe_reply(
+    handler: Callable[[Message], Coroutine[object, object, Message]], expected: str
 ) -> None:
     message, answer = fake_message()
 
-    await handler(message)
+    asyncio.run(handler(message))
 
     answer.assert_awaited_once_with(expected)
 
@@ -63,8 +63,7 @@ def test_router_registers_all_handlers() -> None:
     assert len(router.errors.handlers) == 1
 
 
-@pytest.mark.asyncio
-async def test_error_handler_logs_only_safe_metadata(
+def test_error_handler_logs_only_safe_metadata(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     secret = "123456:secret-token"
@@ -81,7 +80,7 @@ async def test_error_handler_logs_only_safe_metadata(
     event = ErrorEvent(update=update, exception=RuntimeError(secret))
 
     with caplog.at_level(logging.ERROR), patch.object(Message, "answer", new=answer):
-        handled = await error_handler(event)
+        handled = asyncio.run(error_handler(event))
 
     assert handled is True
     answer.assert_awaited_once_with(ERROR_MESSAGE)

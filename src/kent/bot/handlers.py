@@ -18,29 +18,29 @@ from kent.bot.messages import (
 _LOGGER = logging.getLogger(__name__)
 
 
-async def start_handler(message: Message) -> None:
+async def start_handler(message: Message) -> Message:
     """Introduce the unfinished product honestly."""
-    await message.answer(START_MESSAGE)
+    return await message.answer(START_MESSAGE)
 
 
-async def help_handler(message: Message) -> None:
+async def help_handler(message: Message) -> Message:
     """Describe currently available commands."""
-    await message.answer(HELP_MESSAGE)
+    return await message.answer(HELP_MESSAGE)
 
 
-async def status_handler(message: Message) -> None:
+async def status_handler(message: Message) -> Message:
     """Report transport-only status."""
-    await message.answer(STATUS_MESSAGE)
+    return await message.answer(STATUS_MESSAGE)
 
 
-async def text_handler(message: Message) -> None:
+async def text_handler(message: Message) -> Message:
     """Acknowledge non-empty text without echoing it."""
-    await message.answer(TEXT_MESSAGE)
+    return await message.answer(TEXT_MESSAGE)
 
 
-async def unsupported_handler(message: Message) -> None:
+async def unsupported_handler(message: Message) -> Message:
     """Reject attachments without downloading them."""
-    await message.answer(UNSUPPORTED_MESSAGE)
+    return await message.answer(UNSUPPORTED_MESSAGE)
 
 
 async def error_handler(event: ErrorEvent) -> bool:
