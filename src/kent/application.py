@@ -20,7 +20,7 @@ async def run_async(config: AppConfig) -> None:
     """Build and run the Telegram application."""
     _LOGGER.info("Telegram application starting")
     token = config.require_telegram_bot_token()
-    database = Database(config.database_path)
+    database = Database(config.kent_database_path)
     database.initialize()
     service = IncomingMessageService(
         database, UserRepository(), TelegramUpdateRepository(), MessageRepository()

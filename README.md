@@ -30,7 +30,7 @@ loaded by the application.
 | `APP_ENV` | `development` | Name of the running environment |
 | `LOG_LEVEL` | `INFO` | Standard Python logging level |
 | `TELEGRAM_BOT_TOKEN` | none | Required Telegram bot token |
-| `DATABASE_PATH` | `data/kent.db` | SQLite database file |
+| `KENT_DATABASE_PATH` | `data/kent.db` | SQLite database file |
 
 Copy `.env.example` for a local template. **Never commit `.env`, the bot token,
 other secrets, or user data.** Export values in the shell before starting:

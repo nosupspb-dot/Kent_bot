@@ -1,72 +1,58 @@
-"""Ordered, append-only SQLite schema migrations."""
+"""Transactional runner for ordered SQL migration files."""
 
 import sqlite3
+from pathlib import Path
 
-_MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
-    (
-        1,
-        (
-            """CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                telegram_user_id INTEGER NOT NULL UNIQUE,
-                display_name TEXT NOT NULL,
-                timezone TEXT,
-                locale TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL
-            )""",
-            "CREATE INDEX idx_users_telegram_user_id ON users(telegram_user_id)",
-            """CREATE TABLE telegram_updates (
-                update_id INTEGER PRIMARY KEY,
-                received_at TEXT NOT NULL,
-                processed_at TEXT,
-                status TEXT NOT NULL CHECK(
-                    status IN ('received', 'processed', 'failed')
-                )
-            )""",
-            "CREATE INDEX idx_telegram_updates_status ON telegram_updates(status)",
-            """CREATE TABLE messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id),
-                direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
-                telegram_message_id INTEGER,
-                text TEXT NOT NULL,
-                message_type TEXT NOT NULL,
-                status TEXT NOT NULL CHECK(
-                    status IN (
-                        'received', 'buffered', 'processing', 'processed', 'failed'
-                    )
-                ),
-                created_at TEXT NOT NULL,
-                processed_at TEXT,
-                reply_to_id INTEGER REFERENCES messages(id),
-                UNIQUE(user_id, direction, telegram_message_id)
-            )""",
-            "CREATE INDEX idx_messages_user_id ON messages(user_id)",
-            "CREATE INDEX idx_messages_status ON messages(status)",
-        ),
-    ),
-)
+_DEFAULT_MIGRATIONS_PATH = Path(__file__).resolve().parents[3] / "migrations"
 
 
-def apply_migrations(connection: sqlite3.Connection) -> None:
-    """Apply every unapplied migration exactly once, in order."""
+def _statements(sql: str) -> list[str]:
+    """Split a migration using SQLite's own statement completeness parser."""
+    statements: list[str] = []
+    current = ""
+    for line in sql.splitlines(keepends=True):
+        current += line
+        if sqlite3.complete_statement(current):
+            if current.strip():
+                statements.append(current)
+            current = ""
+    if current.strip():
+        raise ValueError("Migration contains an incomplete SQL statement")
+    return statements
+
+
+def apply_migrations(
+    connection: sqlite3.Connection,
+    migrations_path: Path = _DEFAULT_MIGRATIONS_PATH,
+) -> None:
+    """Apply named ``.sql`` files in lexical order, one transaction per file."""
     connection.execute(
         """CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
+            filename TEXT PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )"""
     )
+    connection.commit()
+    migration_files = sorted(migrations_path.glob("[0-9][0-9][0-9]_*.sql"))
+    if not migration_files:
+        raise RuntimeError(f"No migrations found in {migrations_path}")
+
     applied = {
-        int(row[0])
-        for row in connection.execute("SELECT version FROM schema_migrations")
+        str(row[0])
+        for row in connection.execute("SELECT filename FROM schema_migrations")
     }
-    for version, statements in _MIGRATIONS:
-        if version in applied:
+    for migration_file in migration_files:
+        if migration_file.name in applied:
             continue
-        for statement in statements:
-            connection.execute(statement)
-        connection.execute(
-            "INSERT INTO schema_migrations(version) VALUES (?)", (version,)
-        )
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            for statement in _statements(migration_file.read_text(encoding="utf-8")):
+                connection.execute(statement)
+            connection.execute(
+                "INSERT INTO schema_migrations(filename) VALUES (?)",
+                (migration_file.name,),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise

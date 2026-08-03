@@ -10,7 +10,7 @@ def test_config_uses_defaults() -> None:
         app_env="development",
         log_level="INFO",
         telegram_bot_token=None,
-        database_path="data/kent.db",
+        kent_database_path="data/kent.db",
     )
 
 
@@ -20,20 +20,20 @@ def test_config_reads_environment() -> None:
             "APP_ENV": "test",
             "LOG_LEVEL": "debug",
             "TELEGRAM_BOT_TOKEN": "123456:secret",
-            "DATABASE_PATH": "/tmp/kent-test.db",
+            "KENT_DATABASE_PATH": "/tmp/kent-test.db",
         }
     )
 
     assert config.app_env == "test"
     assert config.log_level == "DEBUG"
     assert config.telegram_bot_token == "123456:secret"
-    assert config.database_path == "/tmp/kent-test.db"
+    assert config.kent_database_path == "/tmp/kent-test.db"
 
 
 @pytest.mark.parametrize("value", ["", "   "])
 def test_config_rejects_empty_database_path(value: str) -> None:
-    with pytest.raises(ValueError, match="DATABASE_PATH"):
-        AppConfig.from_env({"DATABASE_PATH": value})
+    with pytest.raises(ValueError, match="KENT_DATABASE_PATH"):
+        AppConfig.from_env({"KENT_DATABASE_PATH": value})
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])

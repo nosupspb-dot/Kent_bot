@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject, Update
+from aiogram.types import Message, TelegramObject, Update
 
 from kent.services import IncomingMessageService
 
@@ -22,6 +22,15 @@ class PersistUpdateMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         """Continue dispatch only for newly persisted updates."""
-        if isinstance(event, Update) and not self._service.ingest(event):
+        if not isinstance(event, Update):
+            return await handler(event, data)
+        if not self._service.register(event):
             return None
-        return await handler(event, data)
+        try:
+            result = await handler(event, data)
+            response = result if isinstance(result, Message) else None
+            self._service.complete(event, response)
+            return result
+        except Exception as exception:
+            self._service.fail(event.update_id, exception)
+            raise

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 _DEFAULT_APP_ENV = "development"
 _DEFAULT_LOG_LEVEL = "INFO"
-_DEFAULT_DATABASE_PATH = "data/kent.db"
+_DEFAULT_KENT_DATABASE_PATH = "data/kent.db"
 _VALID_LOG_LEVELS = frozenset(logging.getLevelNamesMapping())
 
 
@@ -18,7 +18,7 @@ class AppConfig:
     app_env: str = _DEFAULT_APP_ENV
     log_level: str = _DEFAULT_LOG_LEVEL
     telegram_bot_token: str | None = field(default=None, repr=False)
-    database_path: str = _DEFAULT_DATABASE_PATH
+    kent_database_path: str = _DEFAULT_KENT_DATABASE_PATH
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -27,7 +27,9 @@ class AppConfig:
         app_env = values.get("APP_ENV", _DEFAULT_APP_ENV)
         log_level = values.get("LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
         telegram_bot_token = values.get("TELEGRAM_BOT_TOKEN")
-        database_path = values.get("DATABASE_PATH", _DEFAULT_DATABASE_PATH).strip()
+        kent_database_path = values.get(
+            "KENT_DATABASE_PATH", _DEFAULT_KENT_DATABASE_PATH
+        ).strip()
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
 
@@ -36,14 +38,14 @@ class AppConfig:
             raise ValueError(
                 f"Invalid LOG_LEVEL {log_level!r}; expected one of: {allowed}"
             )
-        if not database_path:
-            raise ValueError("DATABASE_PATH must not be empty")
+        if not kent_database_path:
+            raise ValueError("KENT_DATABASE_PATH must not be empty")
 
         return cls(
             app_env=app_env,
             log_level=log_level,
             telegram_bot_token=telegram_bot_token,
-            database_path=database_path,
+            kent_database_path=kent_database_path,
         )
 
     def require_telegram_bot_token(self) -> str:
