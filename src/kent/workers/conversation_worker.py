@@ -1,49 +1,53 @@
-"""Consume due conversation jobs and generate durable Kent replies."""
+"""Consume due conversation jobs and generate durable validated replies."""
 
 import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from time import monotonic
 
-from kent.ai import OpenAIClient
+from kent.ai import AIResponse, OpenAIClient
+from kent.ai.response import FALLBACK_REPLY, ResponseValidationError, validate_response
 from kent.db import Database
 from kent.repositories import (
     AIGenerationRepository,
-    ConversationBufferRepository,
     OutboxRepository,
     ScheduledJobRepository,
 )
 from kent.services import ScheduledJobService
+from kent.services.context_builder import ContextBuilder
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class InvalidJobPayloadError(ValueError):
-    """A scheduled conversation payload lacks a valid buffer identifier."""
+    pass
+
+
+class MissingTelegramChatError(RuntimeError):
+    pass
 
 
 class ConversationWorker:
-    """Turn one claimed conversation buffer into one idempotent outbox item."""
-
     def __init__(
         self,
         database: Database,
         ai_client: OpenAIClient,
         model: str,
         *,
+        context_builder: ContextBuilder,
         poll_interval: float = 0.5,
     ) -> None:
         self._database = database
         self._ai_client = ai_client
         self._model = model
+        self._context_builder = context_builder
         self._poll_interval = poll_interval
         self._jobs = ScheduledJobService(database, ScheduledJobRepository())
-        self._buffers = ConversationBufferRepository()
         self._generations = AIGenerationRepository()
         self._outbox = OutboxRepository()
 
     async def process_once(self, now: datetime | None = None) -> bool:
-        """Process at most one due job; contain failures for the main loop."""
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
         job = self._jobs.claim_due(current)
         if job is None:
@@ -51,8 +55,15 @@ class ConversationWorker:
         try:
             buffer_id = self._buffer_id(job.payload)
             with self._database.connect() as connection:
-                messages = self._buffers.texts(connection, buffer_id)
-                if not messages:
+                row = connection.execute(
+                    "SELECT telegram_chat_id FROM users WHERE id=?", (job.user_id,)
+                ).fetchone()
+                if row is None or row[0] is None:
+                    raise MissingTelegramChatError("delivery address unavailable")
+                context = self._context_builder.build(
+                    connection, user_id=job.user_id, buffer_id=buffer_id
+                )
+                if not context.messages:
                     raise InvalidJobPayloadError("conversation buffer is empty")
                 self._generations.start(
                     connection,
@@ -61,19 +72,47 @@ class ConversationWorker:
                     now=current.isoformat(),
                 )
 
-            # Deliberately no SQLite transaction is held across this network await.
-            response = await self._ai_client.generate(messages)
-
+            started = monotonic()
+            response = await self._ai_client.generate(context)
+            repair_attempted = False
+            fallback_used = False
+            validation_error: str | None = None
+            try:
+                result = validate_response(response.text)
+                reply = result.reply_text
+            except ResponseValidationError as error:
+                repair_attempted = True
+                validation_error = str(error)
+                repaired = await self._ai_client.repair(context, response.text)
+                response = AIResponse(
+                    repaired.text,
+                    repaired.response_id,
+                    (response.input_tokens or 0) + (repaired.input_tokens or 0),
+                    (response.output_tokens or 0) + (repaired.output_tokens or 0),
+                )
+                try:
+                    reply = validate_response(repaired.text).reply_text
+                except ResponseValidationError:
+                    fallback_used = True
+                    reply = FALLBACK_REPLY
+            latency_ms = round((monotonic() - started) * 1000)
             completed_at = datetime.now(UTC).isoformat()
             with self._database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 self._generations.complete(
-                    connection, job_id=job.id, response=response, now=completed_at
+                    connection,
+                    job_id=job.id,
+                    response=response,
+                    now=completed_at,
+                    latency_ms=latency_ms,
+                    repair_attempted=repair_attempted,
+                    fallback_used=fallback_used,
+                    validation_error_type=validation_error,
                 )
                 self._outbox.enqueue(
                     connection,
                     user_id=job.user_id,
-                    text=response.text,
+                    text=reply,
                     idempotency_key=f"ai-job:{job.id}",
                     now=completed_at,
                 )
@@ -88,21 +127,15 @@ class ConversationWorker:
             failed_at = datetime.now(UTC).isoformat()
             with self._database.connect() as connection:
                 self._generations.fail(
-                    connection,
-                    job_id=job.id,
-                    error_type=error_type,
-                    now=failed_at,
+                    connection, job_id=job.id, error_type=error_type, now=failed_at
                 )
             self._jobs.fail(job.id, exception)
             _LOGGER.warning(
-                "conversation job failed (job_id=%s, error_type=%s)",
-                job.id,
-                error_type,
+                "conversation job failed (job_id=%s, error_type=%s)", job.id, error_type
             )
             return True
 
     async def run(self) -> None:
-        """Poll at a bounded rate until cancelled."""
         while True:
             processed = await self.process_once()
             if not processed:
@@ -111,16 +144,9 @@ class ConversationWorker:
     @staticmethod
     def _buffer_id(payload: str) -> int:
         try:
-            parsed = json.loads(payload)
-            buffer_id = parsed["buffer_id"]
-        except (json.JSONDecodeError, KeyError, TypeError) as exception:
-            raise InvalidJobPayloadError(
-                "invalid conversation job payload"
-            ) from exception
-        if (
-            isinstance(buffer_id, bool)
-            or not isinstance(buffer_id, int)
-            or buffer_id <= 0
-        ):
+            value = json.loads(payload)["buffer_id"]
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise InvalidJobPayloadError("invalid conversation job payload") from exc
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise InvalidJobPayloadError("invalid conversation buffer id")
-        return int(buffer_id)
+        return int(value)

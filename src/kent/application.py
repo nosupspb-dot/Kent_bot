@@ -3,7 +3,12 @@
 import asyncio
 import logging
 
-from kent.ai import OpenAIClient
+from kent.ai import OpenAIClient, load_canon
+from kent.ai.versions import (
+    CANON_VERSION,
+    PERSONA_PROMPT_VERSION,
+    RESPONSE_SCHEMA_VERSION,
+)
 from kent.bot.adapter import create_telegram, run_polling
 from kent.bot.messages import status_message
 from kent.config import AppConfig
@@ -14,7 +19,9 @@ from kent.repositories import (
     TelegramUpdateRepository,
     UserRepository,
 )
+from kent.resources.loader import load_prompts
 from kent.services import IncomingMessageService
+from kent.services.context_builder import ContextBuilder
 from kent.workers import ConversationWorker, OutboxWorker
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,6 +33,15 @@ async def run_async(config: AppConfig) -> None:
     token = config.require_telegram_bot_token()
     database = Database(config.kent_database_path)
     database.initialize()
+    canon = load_canon()
+    persona, policy = load_prompts()
+    context_builder = ContextBuilder(
+        canon,
+        persona,
+        policy,
+        max_messages=config.context_max_messages,
+        max_characters=config.context_max_characters,
+    )
     service = IncomingMessageService(
         database,
         UserRepository(),
@@ -37,7 +53,11 @@ async def run_async(config: AppConfig) -> None:
         token,
         service,
         status_text=status_message(
-            ai_configured=config.openai_api_key is not None, model=config.openai_model
+            ai_configured=config.openai_api_key is not None,
+            model=config.openai_model,
+            canon_version=CANON_VERSION,
+            prompt_version=PERSONA_PROMPT_VERSION,
+            schema_version=RESPONSE_SCHEMA_VERSION,
         ),
     )
     ai_client: OpenAIClient | None = None
@@ -49,7 +69,12 @@ async def run_async(config: AppConfig) -> None:
             )
             tasks.append(
                 asyncio.create_task(
-                    ConversationWorker(database, ai_client, config.openai_model).run(),
+                    ConversationWorker(
+                        database,
+                        ai_client,
+                        config.openai_model,
+                        context_builder=context_builder,
+                    ).run(),
                     name="conversation-worker",
                 )
             )

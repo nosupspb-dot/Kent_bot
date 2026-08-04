@@ -5,33 +5,42 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING
 
+from kent.ai.pricing import estimate_cost
+from kent.ai.versions import (
+    CANON_VERSION,
+    DIALOGUE_POLICY_VERSION,
+    PERSONA_PROMPT_VERSION,
+    RESPONSE_SCHEMA_VERSION,
+)
+
 if TYPE_CHECKING:
-    from kent.ai import AIResponse
+    from kent.ai.client import AIResponse
 
 
 class AIGenerationRepository:
-    """Track a single generation for each scheduled conversation job."""
-
     def start(
         self, connection: sqlite3.Connection, *, job_id: int, model: str, now: str
     ) -> bool:
         cursor = connection.execute(
-            """INSERT INTO ai_generations(
-                scheduled_job_id, model, status, created_at, updated_at)
-            VALUES (?, ?, 'processing', ?, ?)
-            ON CONFLICT(scheduled_job_id) DO UPDATE SET
-                status = CASE WHEN status = 'completed' THEN status
-                    ELSE 'processing' END,
-                error_type = CASE WHEN status = 'completed' THEN error_type
-                    ELSE NULL END,
-                updated_at = excluded.updated_at
-            WHERE status != 'completed'""",
-            (job_id, model, now, now),
+            """INSERT INTO ai_generations(scheduled_job_id, model, status,
+              canon_version, persona_prompt_version, dialogue_policy_version,
+              response_schema_version, created_at, updated_at)
+            VALUES (?, ?, 'processing', ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scheduled_job_id) DO UPDATE SET status='processing',
+              error_type=NULL, updated_at=excluded.updated_at
+              WHERE status!='completed'""",
+            (
+                job_id,
+                model,
+                CANON_VERSION,
+                PERSONA_PROMPT_VERSION,
+                DIALOGUE_POLICY_VERSION,
+                RESPONSE_SCHEMA_VERSION,
+                now,
+                now,
+            ),
         )
-        row = connection.execute(
-            "SELECT status FROM ai_generations WHERE scheduled_job_id = ?", (job_id,)
-        ).fetchone()
-        return cursor.rowcount > 0 and row is not None and row[0] == "processing"
+        return cursor.rowcount > 0
 
     def complete(
         self,
@@ -40,15 +49,36 @@ class AIGenerationRepository:
         job_id: int,
         response: AIResponse,
         now: str,
+        latency_ms: int = 0,
+        repair_attempted: bool = False,
+        fallback_used: bool = False,
+        validation_error_type: str | None = None,
     ) -> None:
+        row = connection.execute(
+            "SELECT model FROM ai_generations WHERE scheduled_job_id=?", (job_id,)
+        ).fetchone()
+        cost = (
+            None
+            if row is None
+            else estimate_cost(
+                str(row[0]), response.input_tokens, response.output_tokens
+            )
+        )
         connection.execute(
-            """UPDATE ai_generations SET status = 'completed',
-            openai_response_id = ?, input_tokens = ?, output_tokens = ?,
-            error_type = NULL, updated_at = ? WHERE scheduled_job_id = ?""",
+            """UPDATE ai_generations SET status='completed', openai_response_id=?,
+            input_tokens=?, output_tokens=?, latency_ms=?, repair_attempted=?,
+            fallback_used=?,
+            validation_error_type=?, estimated_cost_usd=?, error_type=NULL, updated_at=?
+            WHERE scheduled_job_id=?""",
             (
                 response.response_id,
                 response.input_tokens,
                 response.output_tokens,
+                latency_ms,
+                int(repair_attempted),
+                int(fallback_used),
+                validation_error_type,
+                cost,
                 now,
                 job_id,
             ),
@@ -58,7 +88,7 @@ class AIGenerationRepository:
         self, connection: sqlite3.Connection, *, job_id: int, error_type: str, now: str
     ) -> None:
         connection.execute(
-            """UPDATE ai_generations SET status = 'failed', error_type = ?,
-            updated_at = ? WHERE scheduled_job_id = ? AND status != 'completed'""",
+            """UPDATE ai_generations SET status='failed', error_type=?, updated_at=?
+            WHERE scheduled_job_id=? AND status!='completed'""",
             (error_type, now, job_id),
         )

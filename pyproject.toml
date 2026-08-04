@@ -44,3 +44,6 @@ mypy_path = "src"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"kent.resources" = ["*.yaml", "*.txt"]

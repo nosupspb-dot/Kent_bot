@@ -191,16 +191,44 @@ def test_outbox_retry_is_bounded_and_records_only_error_type(tmp_path: Path) -> 
         user_id=user_id, text="Bonjour", idempotency_key="reply:retry", now=now
     )
 
-    for _ in range(3):
-        assert outbox.claim(now) is not None
-        outbox.fail(outbox_id, RuntimeError("private data"), now)
+    with database.connect() as connection:
+        created_at = connection.execute(
+            "SELECT created_at FROM outbox_messages WHERE id = ?", (outbox_id,)
+        ).fetchone()[0]
 
-    assert outbox.claim(now) is None
+    for attempt in range(3):
+        attempt_at = now + timedelta(seconds=attempt * 6)
+        assert outbox.claim(attempt_at) is not None
+        outbox.fail(outbox_id, RuntimeError("private data"), attempt_at)
+        if attempt == 0:
+            assert outbox.claim(attempt_at + timedelta(seconds=4)) is None
+            assert outbox.claim(attempt_at + timedelta(seconds=5)) is not None
+            # Return the probe claim to pending before continuing the bounded loop.
+            outbox.fail(
+                outbox_id,
+                RuntimeError("private data"),
+                attempt_at + timedelta(seconds=5),
+            )
+            break
+
     with database.connect() as connection:
         row = connection.execute(
-            "SELECT status, attempts, last_error_type FROM outbox_messages"
+            """SELECT status, attempts, last_error_type, created_at, next_attempt_at
+            FROM outbox_messages"""
         ).fetchone()
-    assert tuple(row) == ("failed", 3, "RuntimeError")
+    assert tuple(row[:4]) == ("pending", 2, "RuntimeError", created_at)
+    assert row[4] is not None
+
+    final_at = now + timedelta(seconds=11)
+    assert outbox.claim(final_at) is not None
+    outbox.fail(outbox_id, RuntimeError("private data"), final_at)
+    assert outbox.claim(final_at + timedelta(minutes=1)) is None
+    with database.connect() as connection:
+        terminal = connection.execute(
+            """SELECT status, attempts, created_at, next_attempt_at
+            FROM outbox_messages"""
+        ).fetchone()
+    assert tuple(terminal) == ("failed", 3, created_at, None)
 
 
 def test_stale_processing_outbox_is_reclaimed_after_restart(tmp_path: Path) -> None:
@@ -236,3 +264,35 @@ def test_stale_processing_outbox_is_reclaimed_after_restart(tmp_path: Path) -> N
             (reclaimed.id,),
         ).fetchone()
     assert tuple(row) == ("sent", None)
+
+
+def test_retry_does_not_reorder_sent_conversation_history(tmp_path: Path) -> None:
+    database, user_id = database_with_user(tmp_path)
+    outbox = OutboxService(database, OutboxRepository())
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    first = outbox.enqueue(
+        user_id=user_id, text="first", idempotency_key="history:first", now=now
+    )
+    assert outbox.claim(now) is not None
+    outbox.fail(first, RuntimeError(), now)
+    with database.connect() as connection:
+        connection.execute(
+            """UPDATE outbox_messages SET status='sent', next_attempt_at=NULL
+            WHERE id=?""",
+            (first,),
+        )
+    second = outbox.enqueue(
+        user_id=user_id,
+        text="second",
+        idempotency_key="history:second",
+        now=now + timedelta(seconds=1),
+    )
+    with database.connect() as connection:
+        connection.execute(
+            "UPDATE outbox_messages SET status='sent' WHERE id=?", (second,)
+        )
+        history = connection.execute(
+            """SELECT text FROM outbox_messages WHERE status='sent'
+            ORDER BY created_at, id"""
+        ).fetchall()
+    assert [row[0] for row in history] == ["first", "second"]

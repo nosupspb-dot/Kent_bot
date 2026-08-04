@@ -13,12 +13,20 @@ HELP_MESSAGE = """Доступные команды:
 Полноценный разговорный модуль появится на следующем этапе."""
 
 
-def status_message(*, ai_configured: bool, model: str) -> str:
+def status_message(
+    *,
+    ai_configured: bool,
+    model: str,
+    canon_version: str = "1",
+    prompt_version: str = "1",
+    schema_version: str = "1",
+) -> str:
     """Build a safe status report which never contains credentials."""
     ai = f"подключён (модель: {model})" if ai_configured else "не настроен"
     return f"""Telegram: работает.
 SQLite: работает.
 AI: {ai}.
+Версии: канон {canon_version}, промпт {prompt_version}, схема {schema_version}.
 Память, обучение и жизнь Кента пока не реализованы полностью."""
 
 
