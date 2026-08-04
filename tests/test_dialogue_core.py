@@ -1,7 +1,12 @@
 """Offline regression coverage for Kent's immutable dialogue contract."""
 
 import json
+import os
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -20,6 +25,7 @@ from kent.ai.versions import (
     RESPONSE_SCHEMA_VERSION,
 )
 from kent.config import AppConfig
+from kent.resources.loader import load_prompts
 
 
 def response(**updates: object) -> str:
@@ -49,8 +55,7 @@ def test_canon_and_prompts_lock_personality() -> None:
         "Camille",
     )
     assert all(item in compact for item in ("cycling", "Formula 1", "tennis"))
-    persona = Path("prompts/persona_core_v1.txt").read_text(encoding="utf-8")
-    policy = Path("prompts/dialogue_policy_v1.txt").read_text(encoding="utf-8")
+    persona, policy = load_prompts()
     assert "AI-персонаж" in persona and "физической жизнью" in persona
     assert "максимум одну" in policy and "преимущественно по-русски" in policy
     assert (
@@ -66,6 +71,57 @@ def test_missing_canon_field_fails_safely(tmp_path: Path) -> None:
     path.write_text('{"version":"1"}', encoding="utf-8")
     with pytest.raises(CanonConfigurationError, match="missing required field"):
         load_canon(path)
+
+
+def full_canon() -> dict[str, object]:
+    return cast(
+        dict[str, object],
+        json.loads(
+            Path("src/kent/resources/kent_canon.yaml").read_text(encoding="utf-8")
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [("identity", []), ("family", "bad"), ("dialogue", 1)],
+)
+def test_malformed_canon_sections_are_safe_errors(
+    tmp_path: Path, section: str, value: object
+) -> None:
+    canon = full_canon()
+    canon[section] = value
+    path = tmp_path / "malformed.yaml"
+    path.write_text(json.dumps(canon), encoding="utf-8")
+    with pytest.raises(CanonConfigurationError) as caught:
+        load_canon(path)
+    assert "secret" not in str(caught.value)
+
+
+def test_malformed_sister_and_strict_bool_int_fields(tmp_path: Path) -> None:
+    mutations = [
+        ("sister", []),
+        ("age", True),
+        ("age", 0),
+        ("correction_limit", True),
+        ("correction_limit", 2),
+        ("assistant_style_forbidden", "true"),
+    ]
+    for field, value in mutations:
+        canon = full_canon()
+        if field == "sister":
+            family = cast(dict[str, object], canon["family"])
+            family["sister"] = value
+        elif field == "age":
+            identity = cast(dict[str, object], canon["identity"])
+            identity[field] = value
+        else:
+            dialogue = cast(dict[str, object], canon["dialogue"])
+            dialogue[field] = value
+        path = tmp_path / f"{field}-{type(value).__name__}.yaml"
+        path.write_text(json.dumps(canon), encoding="utf-8")
+        with pytest.raises(CanonConfigurationError):
+            load_canon(path)
 
 
 def test_schema_is_strict_and_validator_accepts_null_or_one_correction() -> None:
@@ -113,3 +169,58 @@ def test_versioned_decimal_pricing_and_unknown_model(tmp_path: Path) -> None:
     )
     assert estimate_cost("known", 1_000_000, 500_000, path) == "2.00"
     assert estimate_cost("unknown", 1, 1, path) is None
+
+
+def test_wheel_contains_and_loads_runtime_resources(tmp_path: Path) -> None:
+    pytest.importorskip("setuptools.build_meta")
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            ".",
+            "--no-deps",
+            "--no-build-isolation",
+            "--wheel-dir",
+            str(wheel_dir),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("kent-*.whl"))
+    with zipfile.ZipFile(wheel) as archive:
+        names = set(archive.namelist())
+    expected = {
+        "kent/resources/kent_canon.yaml",
+        "kent/resources/openai_pricing.yaml",
+        "kent/resources/persona_core_v1.txt",
+        "kent/resources/dialogue_policy_v1.txt",
+    }
+    assert expected <= names
+    target = tmp_path / "installed"
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", str(wheel), "--target", str(target)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    script = (
+        f"import sys; sys.path.insert(0, {str(target)!r}); "
+        "from kent.ai.canon import load_canon; "
+        "from kent.ai.pricing import estimate_cost; "
+        "from kent.resources.loader import load_prompts; "
+        "assert load_canon().name == 'Kent'; assert all(load_prompts()); "
+        "assert estimate_cost('unknown', 1, 1) is None"
+    )
+    subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        cwd=tmp_path,
+        env=os.environ,
+        check=True,
+        capture_output=True,
+        text=True,
+    )

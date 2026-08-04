@@ -79,21 +79,23 @@ mypy tests
 python -m compileall -q src tests
 git diff --check
 ```
+
 # Dialogue persona core
 
-Kent's immutable, versioned facts live in `config/kent_canon.yaml`; the persona and
-dialogue rules live in `prompts/persona_core_v1.txt` and
-`prompts/dialogue_policy_v1.txt`. Startup validates the canon and sends only its
+Kent's immutable, versioned facts and prompts are packaged under
+`src/kent/resources/` (`kent_canon.yaml`, `persona_core_v1.txt`, and
+`dialogue_policy_v1.txt`). Startup validates the canon and sends only its
 compact representation. The context builder restores chronological dialogue for
-the current user from SQLite, removes the active-buffer duplicate, and favours the
-newest messages. Configure its bounds with `CONTEXT_MAX_MESSAGES` (default 12) and
-`CONTEXT_MAX_CHARACTERS` (default 6000).
+the current user from SQLite, includes only completed buffers and sent replies,
+removes the active-buffer duplicate, and favours the newest messages. Configure its
+bounds with `CONTEXT_MAX_MESSAGES` (default 12) and `CONTEXT_MAX_CHARACTERS`
+(default 6000).
 
 OpenAI Responses use `store=False` and a strict `text.format` JSON Schema. The
 result is validated locally; Telegram receives only `reply_text`. One repair is
 allowed, followed by a neutral fallback. Safe aggregate request metadata is in
 `ai_generations`; prompts, raw responses, API keys, and reasoning are not stored.
-Optional cost estimates come from the versioned `config/openai_pricing.yaml` rates
+Optional cost estimates come from packaged, versioned `openai_pricing.yaml` rates
 per million tokens. Models absent from that registry have a NULL estimate.
 
 Long-term memory, Kent's simulated life, initiatives, voice, images, learning, and

@@ -1,21 +1,23 @@
-"""Versioned pricing registry; unknown models intentionally have no estimate."""
+"""Versioned pricing registry loaded from installed package resources."""
 
 import json
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
-
-DEFAULT_PRICING_PATH = (
-    Path(__file__).resolve().parents[3] / "config/openai_pricing.yaml"
-)
 
 
 def estimate_cost(
     model: str,
     input_tokens: int | None,
     output_tokens: int | None,
-    path: Path = DEFAULT_PRICING_PATH,
+    path: Path | None = None,
 ) -> str | None:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    text = (
+        path.read_text(encoding="utf-8")
+        if path is not None
+        else files("kent.resources").joinpath("openai_pricing.yaml").read_text("utf-8")
+    )
+    raw = json.loads(text)
     prices = raw.get("models", {}).get(model) if isinstance(raw, dict) else None
     if not isinstance(prices, dict) or input_tokens is None or output_tokens is None:
         return None

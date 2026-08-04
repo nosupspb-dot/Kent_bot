@@ -1,0 +1,9 @@
+{
+  "version": "2026-08-04",
+  "models": {
+    "test-priced-model": {
+      "input_per_million": "1.00",
+      "output_per_million": "2.00"
+    }
+  }
+}

@@ -154,7 +154,7 @@ class ScheduledJobRepository:
         )
         connection.execute(
             """UPDATE scheduled_jobs
-            SET due_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, '+5 seconds')
+            SET due_at = strftime('%Y-%m-%dT%H:%M:%S', ?, '+5 seconds') || '+00:00'
             WHERE id = ? AND status = 'pending'""",
             (now, job_id),
         )
@@ -201,7 +201,8 @@ class OutboxRepository:
     ) -> QueueItem | None:
         connection.execute(
             """UPDATE outbox_messages
-            SET status = 'failed', locked_at = NULL, updated_at = ?
+            SET status = 'failed', locked_at = NULL, next_attempt_at = NULL,
+                updated_at = ?
             WHERE status = 'processing' AND locked_at <= ?
                 AND attempts >= max_attempts""",
             (now, stale_before),
@@ -212,7 +213,8 @@ class OutboxRepository:
                 locked_at = ?, updated_at = ?
                 WHERE id = (SELECT id FROM outbox_messages
                 WHERE attempts < max_attempts AND (
-                    (status = 'pending' AND created_at <= ?)
+                    (status = 'pending' AND (
+                        next_attempt_at IS NULL OR next_attempt_at <= ?))
                     OR (status = 'processing' AND locked_at <= ?)
                 ) ORDER BY created_at, id LIMIT 1)
             RETURNING id, user_id, text, attempts""",
@@ -234,7 +236,8 @@ class OutboxRepository:
     ) -> None:
         connection.execute(
             """UPDATE outbox_messages SET status = 'sent', sent_at = ?,
-            telegram_message_id = ?, locked_at = NULL, updated_at = ?
+            telegram_message_id = ?, locked_at = NULL, next_attempt_at = NULL,
+            updated_at = ?
             WHERE id = ? AND status = 'processing'""",
             (now, telegram_message_id, now, outbox_id),
         )
@@ -251,13 +254,10 @@ class OutboxRepository:
             """UPDATE outbox_messages
             SET status = CASE
                     WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
-                locked_at = NULL, last_error_type = ?, updated_at = ?
+                locked_at = NULL, last_error_type = ?, updated_at = ?,
+                next_attempt_at = CASE WHEN attempts >= max_attempts THEN NULL
+                    ELSE strftime('%Y-%m-%dT%H:%M:%S', ?, '+5 seconds')
+                        || '+00:00' END
             WHERE id = ? AND status = 'processing'""",
-            (error_type, now, outbox_id),
-        )
-        connection.execute(
-            """UPDATE outbox_messages
-            SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, '+5 seconds')
-            WHERE id = ? AND status = 'pending'""",
-            (now, outbox_id),
+            (error_type, now, now, outbox_id),
         )

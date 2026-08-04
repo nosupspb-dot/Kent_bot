@@ -48,14 +48,17 @@ class ContextBuilder:
             )
         }
         rows = connection.execute(
-            """SELECT id, 'user', text, created_at FROM messages
-            WHERE user_id = ? AND direction = 'inbound' AND message_type = 'text'
-              AND text IS NOT NULL AND text NOT LIKE '/%'
+            """SELECT m.id, 'user', m.text, m.created_at FROM messages m
+            JOIN conversation_buffer_messages cbm ON cbm.message_id = m.id
+            JOIN conversation_buffers cb ON cb.id = cbm.buffer_id
+            WHERE m.user_id = ? AND cb.user_id = ? AND cb.state = 'sent'
+              AND m.direction = 'inbound' AND m.message_type = 'text'
+              AND m.text IS NOT NULL AND m.text NOT LIKE '/%'
             UNION ALL
             SELECT id, 'assistant', text, created_at FROM outbox_messages
             WHERE user_id = ? AND status = 'sent'
             ORDER BY created_at DESC, id DESC LIMIT ?""",
-            (user_id, user_id, self._max_messages * 3),
+            (user_id, user_id, user_id, self._max_messages * 3),
         ).fetchall()
         candidates = [
             DialogueMessage(str(row[1]), str(row[2]))

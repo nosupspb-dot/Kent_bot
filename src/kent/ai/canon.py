@@ -1,13 +1,15 @@
-"""Validated, immutable Kent canon loaded at application startup."""
+"""Validated, immutable Kent canon loaded from packaged resources."""
+
+from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 from kent.ai.versions import CANON_VERSION
-
-DEFAULT_CANON_PATH = Path(__file__).resolve().parents[3] / "config/kent_canon.yaml"
 
 
 class CanonConfigurationError(ValueError):
@@ -32,7 +34,6 @@ class KentCanon:
     assistant_style_forbidden: bool
 
     def compact(self) -> str:
-        """Return only stable facts needed by the dialogue model."""
         interests = ", ".join(self.interests)
         return (
             f"Canon v{self.version}: {self.name}, {self.age}, {self.city}, "
@@ -41,7 +42,13 @@ class KentCanon:
         )
 
 
-def _required(mapping: dict[str, Any], key: str, path: str) -> Any:
+def _mapping(value: object, path: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise CanonConfigurationError(f"Kent canon section must be a mapping: {path}")
+    return value
+
+
+def _required(mapping: Mapping[str, Any], key: str, path: str) -> Any:
     value = mapping.get(key)
     if value is None or value == "":
         raise CanonConfigurationError(
@@ -50,64 +57,79 @@ def _required(mapping: dict[str, Any], key: str, path: str) -> Any:
     return value
 
 
-def load_canon(path: Path = DEFAULT_CANON_PATH) -> KentCanon:
-    """Load and validate a canon file once during bootstrap."""
+def _string(mapping: Mapping[str, Any], key: str, path: str) -> str:
+    value = _required(mapping, key, path)
+    if not isinstance(value, str) or not value.strip():
+        raise CanonConfigurationError(
+            f"Kent canon field must be a string: {path}.{key}"
+        )
+    return value
+
+
+def load_canon(path: Path | None = None) -> KentCanon:
+    """Load canon from a test path or the installed package, with safe errors."""
     try:
-        # JSON is a strict YAML 1.2 subset, keeping this file dependency-free.
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise CanonConfigurationError("Kent canon root must be a mapping")
-        identity = _required(raw, "identity", "canon")
-        family = _required(raw, "family", "canon")
-        dialogue = _required(raw, "dialogue", "canon")
-        sister = _required(family, "sister", "family")
-        interests = _required(raw, "interests", "canon")
-        if not all(
-            isinstance(value, dict) for value in (identity, family, dialogue, sister)
+        text = (
+            path.read_text(encoding="utf-8")
+            if path is not None
+            else files("kent.resources").joinpath("kent_canon.yaml").read_text("utf-8")
+        )
+        root = _mapping(json.loads(text), "canon")
+        identity = _mapping(_required(root, "identity", "canon"), "identity")
+        family = _mapping(_required(root, "family", "canon"), "family")
+        sister = _mapping(_required(family, "sister", "family"), "family.sister")
+        dialogue = _mapping(_required(root, "dialogue", "canon"), "dialogue")
+        age = _required(identity, "age", "identity")
+        correction_limit = _required(dialogue, "correction_limit", "dialogue")
+        forbidden = _required(dialogue, "assistant_style_forbidden", "dialogue")
+        interests = _required(root, "interests", "canon")
+        if isinstance(age, bool) or not isinstance(age, int) or age <= 0:
+            raise CanonConfigurationError("Kent canon age must be a positive integer")
+        if (
+            isinstance(correction_limit, bool)
+            or not isinstance(correction_limit, int)
+            or correction_limit != 1
         ):
-            raise CanonConfigurationError("Kent canon sections must be mappings")
+            raise CanonConfigurationError("Kent canon correction_limit must equal 1")
+        if not isinstance(forbidden, bool):
+            raise CanonConfigurationError(
+                "Kent canon assistant_style_forbidden must be boolean"
+            )
         if (
             not isinstance(interests, list)
             or not interests
-            or not all(isinstance(item, str) and item for item in interests)
+            or not all(isinstance(item, str) and item.strip() for item in interests)
         ):
             raise CanonConfigurationError(
                 "Kent canon interests must be non-empty strings"
             )
-        version = str(_required(raw, "version", "canon"))
+        version = _string(root, "version", "canon")
         if version != CANON_VERSION:
-            raise CanonConfigurationError(
-                f"Kent canon version {version!r} does not match {CANON_VERSION!r}"
-            )
-        canon = KentCanon(
+            raise CanonConfigurationError("Kent canon version does not match runtime")
+        return KentCanon(
             version=version,
-            name=str(_required(identity, "name", "identity")),
-            age=int(_required(identity, "age", "identity")),
-            city=str(_required(identity, "city", "identity")),
-            country=str(_required(identity, "country", "identity")),
-            main_job=str(_required(identity, "main_job", "identity")),
-            side_job=str(_required(identity, "side_job", "identity")),
-            sister_name=str(_required(sister, "name", "family.sister")),
-            sister_relation=str(_required(sister, "relation", "family.sister")),
+            name=_string(identity, "name", "identity"),
+            age=age,
+            city=_string(identity, "city", "identity"),
+            country=_string(identity, "country", "identity"),
+            main_job=_string(identity, "main_job", "identity"),
+            side_job=_string(identity, "side_job", "identity"),
+            sister_name=_string(sister, "name", "family.sister"),
+            sister_relation=_string(sister, "relation", "family.sister"),
             interests=tuple(interests),
-            default_length=str(_required(dialogue, "default_length", "dialogue")),
-            correction_limit=int(_required(dialogue, "correction_limit", "dialogue")),
-            primary_language=str(
-                _required(dialogue, "primary_language_for_beginner", "dialogue")
+            default_length=_string(dialogue, "default_length", "dialogue"),
+            correction_limit=correction_limit,
+            primary_language=_string(
+                dialogue, "primary_language_for_beginner", "dialogue"
             ),
-            assistant_style_forbidden=bool(
-                _required(dialogue, "assistant_style_forbidden", "dialogue")
-            ),
+            assistant_style_forbidden=forbidden,
         )
-        if canon.age <= 0 or canon.correction_limit != 1:
-            raise CanonConfigurationError("Kent canon age/correction limit is invalid")
-        return canon
+    except CanonConfigurationError:
+        raise
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
-        if isinstance(exc, CanonConfigurationError):
-            raise
         raise CanonConfigurationError(
             f"Cannot load Kent canon: {type(exc).__name__}"
         ) from exc
 
 
-__all__ = ["CanonConfigurationError", "DEFAULT_CANON_PATH", "KentCanon", "load_canon"]
+__all__ = ["CanonConfigurationError", "KentCanon", "load_canon"]

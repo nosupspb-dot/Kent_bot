@@ -141,6 +141,36 @@ def test_migration_file_is_atomic(tmp_path: Path) -> None:
     connection.close()
 
 
+def test_migration_004_preserves_old_user_with_null_chat_id(tmp_path: Path) -> None:
+    old_migrations = tmp_path / "old_migrations"
+    old_migrations.mkdir()
+    source = Path(__file__).parents[1] / "migrations"
+    for filename in ("001_core.sql", "002_queues.sql", "003_ai.sql"):
+        shutil.copy(source / filename, old_migrations / filename)
+    connection = sqlite3.connect(tmp_path / "old.db")
+    apply_migrations(connection, old_migrations)
+    now = datetime(2026, 8, 3, tzinfo=UTC).isoformat()
+    connection.execute(
+        """INSERT INTO users(telegram_user_id, telegram_chat_id, first_name,
+        created_at, updated_at) VALUES (42, NULL, 'Legacy', ?, ?)""",
+        (now, now),
+    )
+    connection.commit()
+
+    apply_migrations(connection, source)
+
+    legacy = connection.execute(
+        "SELECT first_name, telegram_chat_id FROM users WHERE telegram_user_id=42"
+    ).fetchone()
+    assert legacy == ("Legacy", None)
+    assert "next_attempt_at" in table_columns(connection, "outbox_messages")
+    indexes = {
+        row[1] for row in connection.execute("PRAGMA index_list(outbox_messages)")
+    }
+    assert "idx_outbox_pending_next_attempt" in indexes
+    connection.close()
+
+
 def test_success_flow_keeps_received_during_handler_then_saves_outbound(
     tmp_path: Path,
 ) -> None:
@@ -185,7 +215,7 @@ def test_success_flow_keeps_received_during_handler_then_saves_outbound(
 
 
 def test_duplicate_update_is_not_dispatched(tmp_path: Path) -> None:
-    _, service = make_service(tmp_path / "kent.db")
+    database, service = make_service(tmp_path / "kent.db")
     middleware = PersistUpdateMiddleware(service)
     update = text_update()
     calls = 0
@@ -198,6 +228,25 @@ def test_duplicate_update_is_not_dispatched(tmp_path: Path) -> None:
     asyncio.run(middleware(handler, update, {}))
     assert asyncio.run(middleware(handler, update, {})) is None
     assert calls == 1
+    with database.connect() as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM scheduled_jobs").fetchone()[0] == 1
+        )
+
+
+def test_new_update_refreshes_missing_chat_id(tmp_path: Path) -> None:
+    database, service = make_service(tmp_path / "kent.db")
+    update = text_update()
+    assert service.register(update) is True
+    with database.connect() as connection:
+        connection.execute("UPDATE users SET telegram_chat_id = NULL")
+    refreshed = text_update(update_id=101, message_id=201)
+    assert service.register(refreshed) is True
+    with database.connect() as connection:
+        chat_id = connection.execute(
+            "SELECT telegram_chat_id FROM users WHERE telegram_user_id = 42"
+        ).fetchone()[0]
+    assert chat_id == 42
 
 
 def test_handler_failure_marks_update_failed_with_exception_type_only(

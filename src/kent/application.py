@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from pathlib import Path
 
 from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
@@ -20,6 +19,7 @@ from kent.repositories import (
     TelegramUpdateRepository,
     UserRepository,
 )
+from kent.resources.loader import load_prompts
 from kent.services import IncomingMessageService
 from kent.services.context_builder import ContextBuilder
 from kent.workers import ConversationWorker, OutboxWorker
@@ -34,9 +34,7 @@ async def run_async(config: AppConfig) -> None:
     database = Database(config.kent_database_path)
     database.initialize()
     canon = load_canon()
-    root = Path(__file__).resolve().parents[2]
-    persona = (root / "prompts/persona_core_v1.txt").read_text(encoding="utf-8")
-    policy = (root / "prompts/dialogue_policy_v1.txt").read_text(encoding="utf-8")
+    persona, policy = load_prompts()
     context_builder = ContextBuilder(
         canon,
         persona,

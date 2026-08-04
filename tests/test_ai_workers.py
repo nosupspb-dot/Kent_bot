@@ -11,12 +11,23 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiogram import Bot
+from aiogram.types import Chat, Message, Update, User
 
 from kent.ai import AIResponse, OpenAIClient, load_canon
 from kent.ai.client import EmptyAIResponseError
 from kent.db import Database
-from kent.repositories import ConversationBufferRepository, OutboxRepository
-from kent.services import ConversationBufferService, OutboxService
+from kent.repositories import (
+    ConversationBufferRepository,
+    MessageRepository,
+    OutboxRepository,
+    TelegramUpdateRepository,
+    UserRepository,
+)
+from kent.services import (
+    ConversationBufferService,
+    IncomingMessageService,
+    OutboxService,
+)
 from kent.services.context_builder import (
     ContextBuilder,
     DialogueContext,
@@ -144,11 +155,13 @@ def test_quick_messages_make_one_ordered_generation_and_outbox(
     buffer_messages(database, user_id, ["Salut", "Ça va ?"], now)
     ai = Mock(spec=OpenAIClient)
     ai.generate = AsyncMock(return_value=AIResponse(valid_reply(), "resp_1", 5, 2))
+    ai.repair = AsyncMock()
     worker = ConversationWorker(database, ai, "gpt-test", context_builder=builder())
 
     assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is True
     assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is False
     ai.generate.assert_awaited_once()
+    ai.repair.assert_not_awaited()
     assert [message.content for message in ai.generate.await_args.args[0].messages] == [
         "Salut",
         "Ça va ?",
@@ -160,9 +173,115 @@ def test_quick_messages_make_one_ordered_generation_and_outbox(
     assert generation["status"] == "completed"
     assert generation["model"] == "gpt-test"
     assert generation["openai_response_id"] == "resp_1"
+    assert generation["estimated_cost_usd"] is None
+    assert generation["repair_attempted"] == 0
+    assert generation["fallback_used"] == 0
     assert outbox["text"] == "Oui !"
     assert outbox["idempotency_key"] == f"ai-job:{generation['scheduled_job_id']}"
     assert job["status"] == "sent"
+
+
+def test_invalid_generation_is_repaired_once_and_metrics_are_summed(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["Salut"], now)
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(return_value=AIResponse("invalid", "first", 10, 4))
+    ai.repair = AsyncMock(
+        return_value=AIResponse(valid_reply("Réparé"), "repair", 20, 8)
+    )
+    worker = ConversationWorker(
+        database, ai, "test-priced-model", context_builder=builder()
+    )
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is True
+    ai.generate.assert_awaited_once()
+    ai.repair.assert_awaited_once()
+    with database.connect() as connection:
+        generation = connection.execute("SELECT * FROM ai_generations").fetchone()
+        outbox = connection.execute("SELECT * FROM outbox_messages").fetchone()
+    assert outbox["text"] == "Réparé"
+    assert generation["repair_attempted"] == 1
+    assert generation["fallback_used"] == 0
+    assert generation["validation_error_type"] == "invalid_json"
+    assert (generation["input_tokens"], generation["output_tokens"]) == (30, 12)
+    assert generation["estimated_cost_usd"] == "0.000054"
+
+
+def test_second_invalid_generation_uses_fallback_without_second_repair(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["Salut"], now)
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(return_value=AIResponse("invalid", "first", 1, 1))
+    ai.repair = AsyncMock(return_value=AIResponse("still invalid", "repair", 2, 2))
+    worker = ConversationWorker(database, ai, "unknown", context_builder=builder())
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is True
+    ai.repair.assert_awaited_once()
+    with database.connect() as connection:
+        generation = connection.execute("SELECT * FROM ai_generations").fetchone()
+        outbox = connection.execute("SELECT * FROM outbox_messages").fetchone()
+    assert outbox["text"] == (
+        "Не получилось нормально сформулировать ответ. Напиши ещё раз, пожалуйста."
+    )
+    assert generation["repair_attempted"] == 1
+    assert generation["fallback_used"] == 1
+    assert generation["validation_error_type"] == "invalid_json"
+    assert generation["estimated_cost_usd"] is None
+
+
+def test_missing_chat_id_does_not_call_openai(tmp_path: Path) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["Salut"], now)
+    with database.connect() as connection:
+        connection.execute("UPDATE users SET telegram_chat_id = NULL")
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock()
+    ai.repair = AsyncMock()
+    worker = ConversationWorker(database, ai, "model", context_builder=builder())
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is True
+    ai.generate.assert_not_awaited()
+    ai.repair.assert_not_awaited()
+
+
+def test_duplicate_telegram_update_causes_only_one_ai_call(tmp_path: Path) -> None:
+    database = Database(str(tmp_path / "duplicate.db"))
+    database.initialize()
+    service = IncomingMessageService(
+        database,
+        UserRepository(),
+        TelegramUpdateRepository(),
+        MessageRepository(),
+        ConversationBufferRepository(),
+    )
+    now = datetime.now(UTC)
+    update = Update(
+        update_id=900,
+        message=Message(
+            message_id=901,
+            date=now,
+            chat=Chat(id=4242, type="private"),
+            from_user=User(id=42, is_bot=False, first_name="Jean"),
+            text="Salut",
+        ),
+    )
+    assert service.register(update) is True
+    assert service.register(update) is False
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(return_value=AIResponse(valid_reply(), "response", 1, 1))
+    ai.repair = AsyncMock()
+    worker = ConversationWorker(database, ai, "unknown", context_builder=builder())
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=5))) is True
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=5))) is False
+    ai.generate.assert_awaited_once()
 
 
 def test_generation_failure_stores_only_exception_type(
