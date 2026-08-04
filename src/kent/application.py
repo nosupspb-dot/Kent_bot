@@ -2,8 +2,14 @@
 
 import asyncio
 import logging
+from pathlib import Path
 
-from kent.ai import OpenAIClient
+from kent.ai import OpenAIClient, load_canon
+from kent.ai.versions import (
+    CANON_VERSION,
+    PERSONA_PROMPT_VERSION,
+    RESPONSE_SCHEMA_VERSION,
+)
 from kent.bot.adapter import create_telegram, run_polling
 from kent.bot.messages import status_message
 from kent.config import AppConfig
@@ -15,6 +21,7 @@ from kent.repositories import (
     UserRepository,
 )
 from kent.services import IncomingMessageService
+from kent.services.context_builder import ContextBuilder
 from kent.workers import ConversationWorker, OutboxWorker
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,6 +33,17 @@ async def run_async(config: AppConfig) -> None:
     token = config.require_telegram_bot_token()
     database = Database(config.kent_database_path)
     database.initialize()
+    canon = load_canon()
+    root = Path(__file__).resolve().parents[2]
+    persona = (root / "prompts/persona_core_v1.txt").read_text(encoding="utf-8")
+    policy = (root / "prompts/dialogue_policy_v1.txt").read_text(encoding="utf-8")
+    context_builder = ContextBuilder(
+        canon,
+        persona,
+        policy,
+        max_messages=config.context_max_messages,
+        max_characters=config.context_max_characters,
+    )
     service = IncomingMessageService(
         database,
         UserRepository(),
@@ -37,7 +55,11 @@ async def run_async(config: AppConfig) -> None:
         token,
         service,
         status_text=status_message(
-            ai_configured=config.openai_api_key is not None, model=config.openai_model
+            ai_configured=config.openai_api_key is not None,
+            model=config.openai_model,
+            canon_version=CANON_VERSION,
+            prompt_version=PERSONA_PROMPT_VERSION,
+            schema_version=RESPONSE_SCHEMA_VERSION,
         ),
     )
     ai_client: OpenAIClient | None = None
@@ -49,7 +71,12 @@ async def run_async(config: AppConfig) -> None:
             )
             tasks.append(
                 asyncio.create_task(
-                    ConversationWorker(database, ai_client, config.openai_model).run(),
+                    ConversationWorker(
+                        database,
+                        ai_client,
+                        config.openai_model,
+                        context_builder=context_builder,
+                    ).run(),
                     name="conversation-worker",
                 )
             )

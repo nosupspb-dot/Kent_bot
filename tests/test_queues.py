@@ -191,9 +191,10 @@ def test_outbox_retry_is_bounded_and_records_only_error_type(tmp_path: Path) -> 
         user_id=user_id, text="Bonjour", idempotency_key="reply:retry", now=now
     )
 
-    for _ in range(3):
-        assert outbox.claim(now) is not None
-        outbox.fail(outbox_id, RuntimeError("private data"), now)
+    for attempt in range(3):
+        attempt_at = now + timedelta(seconds=attempt * 6)
+        assert outbox.claim(attempt_at) is not None
+        outbox.fail(outbox_id, RuntimeError("private data"), attempt_at)
 
     assert outbox.claim(now) is None
     with database.connect() as connection:

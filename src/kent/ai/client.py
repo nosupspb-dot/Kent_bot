@@ -1,21 +1,24 @@
 """Small, mockable boundary around the OpenAI Responses API."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from openai import AsyncOpenAI
 
-from kent.ai.prompt import KENT_MVP_PROMPT_V1
+from kent.ai.response import RESPONSE_FORMAT
+
+if TYPE_CHECKING:
+    from kent.services.context_builder import DialogueContext
 
 
 class EmptyAIResponseError(RuntimeError):
-    """Raised when a successful API response contains no usable text."""
+    """Raised when a successful API response contains no output."""
 
 
 @dataclass(frozen=True, slots=True)
 class AIResponse:
-    """Safe response data retained by the application."""
-
     text: str
     response_id: str | None
     input_tokens: int | None
@@ -33,7 +36,7 @@ class _Client(Protocol):
 
 
 class OpenAIClient:
-    """Generate Kent replies without retaining requests on OpenAI's servers."""
+    """Generate strict Kent replies without server-side response storage."""
 
     def __init__(
         self,
@@ -44,18 +47,49 @@ class OpenAIClient:
         client: _Client | None = None,
     ) -> None:
         self._model = model
-        self._client = (
-            AsyncOpenAI(api_key=api_key, timeout=timeout_seconds)
+        self._client: _Client = (
+            cast(_Client, AsyncOpenAI(api_key=api_key, timeout=timeout_seconds))
             if client is None
             else client
         )
 
-    async def generate(self, messages: list[str]) -> AIResponse:
-        """Send ordered buffered messages as one Responses API request."""
+    async def generate(self, context: DialogueContext) -> AIResponse:
+        return await self._request(
+            context.instructions,
+            [
+                {"role": message.role, "content": message.content}
+                for message in context.messages
+            ],
+        )
+
+    async def repair(
+        self, context: DialogueContext, invalid_response: str
+    ) -> AIResponse:
+        """Make one caller-controlled repair request without echoing diagnostics."""
+        repair_instruction = (
+            context.instructions
+            + "\n\nReturn a corrected response matching the schema. "
+            "Do not discuss the repair."
+        )
+        messages = [
+            {"role": message.role, "content": message.content}
+            for message in context.messages
+        ]
+        # Untrusted model output is request content, never a system instruction.
+        messages.append({"role": "assistant", "content": invalid_response[:4000]})
+        messages.append(
+            {"role": "user", "content": "Исправь формат предыдущего ответа."}
+        )
+        return await self._request(repair_instruction, messages)
+
+    async def _request(
+        self, instructions: str, input_messages: list[dict[str, str]]
+    ) -> AIResponse:
         response = await self._client.responses.create(
             model=self._model,
-            instructions=KENT_MVP_PROMPT_V1,
-            input="\n".join(messages),
+            instructions=instructions,
+            input=input_messages,
+            text={"format": RESPONSE_FORMAT},
             store=False,
         )
         text = str(getattr(response, "output_text", "")).strip()
@@ -70,7 +104,6 @@ class OpenAIClient:
         )
 
     async def close(self) -> None:
-        """Close the official SDK's async HTTP client."""
         await self._client.close()
 
 

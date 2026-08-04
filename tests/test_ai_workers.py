@@ -1,6 +1,7 @@
 """Offline tests for the Responses API boundary and durable workers."""
 
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,12 +12,37 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from aiogram import Bot
 
-from kent.ai import AIResponse, OpenAIClient
+from kent.ai import AIResponse, OpenAIClient, load_canon
 from kent.ai.client import EmptyAIResponseError
 from kent.db import Database
 from kent.repositories import ConversationBufferRepository, OutboxRepository
 from kent.services import ConversationBufferService, OutboxService
+from kent.services.context_builder import (
+    ContextBuilder,
+    DialogueContext,
+    DialogueMessage,
+)
 from kent.workers import ConversationWorker, OutboxWorker
+
+
+def builder() -> ContextBuilder:
+    return ContextBuilder(load_canon(), "persona", "policy")
+
+
+def valid_reply(text: str = "Oui !") -> str:
+    return json.dumps(
+        {
+            "reply_text": text,
+            "reply_language": "mixed",
+            "correction": None,
+            "used_memory_ids": [],
+            "memory_candidates": [],
+            "learning_observations": [],
+            "storyline_suggestions": [],
+            "conversation_summary_delta": None,
+            "safety_flags": [],
+        }
+    )
 
 
 def seeded_database(tmp_path: Path) -> tuple[Database, int]:
@@ -76,14 +102,22 @@ def test_responses_api_uses_model_store_false_and_output_text() -> None:
     sdk = SimpleNamespace(responses=responses, close=AsyncMock())
     client = OpenAIClient("secret", "configured-model", client=cast(Any, sdk))
 
-    result = asyncio.run(client.generate(["premier", "deuxième"]))
+    context = DialogueContext(
+        "instructions",
+        (DialogueMessage("user", "premier"), DialogueMessage("user", "deuxième")),
+    )
+    result = asyncio.run(client.generate(context))
 
     assert result == AIResponse("Bonjour !", "resp_1", 12, 3)
     responses.create.assert_awaited_once()
     kwargs = responses.create.await_args.kwargs
     assert kwargs["model"] == "configured-model"
     assert kwargs["store"] is False
-    assert kwargs["input"] == "premier\ndeuxième"
+    assert kwargs["input"] == [
+        {"role": "user", "content": "premier"},
+        {"role": "user", "content": "deuxième"},
+    ]
+    assert kwargs["text"]["format"]["strict"] is True
 
 
 def test_empty_output_text_is_an_error() -> None:
@@ -95,7 +129,11 @@ def test_empty_output_text_is_an_error() -> None:
     )
     client = OpenAIClient("secret", "model", client=cast(Any, sdk))
     with pytest.raises(EmptyAIResponseError):
-        asyncio.run(client.generate(["Bonjour"]))
+        asyncio.run(
+            client.generate(
+                DialogueContext("instructions", (DialogueMessage("user", "Bonjour"),))
+            )
+        )
 
 
 def test_quick_messages_make_one_ordered_generation_and_outbox(
@@ -105,12 +143,16 @@ def test_quick_messages_make_one_ordered_generation_and_outbox(
     now = datetime(2026, 8, 3, 12, tzinfo=UTC)
     buffer_messages(database, user_id, ["Salut", "Ça va ?"], now)
     ai = Mock(spec=OpenAIClient)
-    ai.generate = AsyncMock(return_value=AIResponse("Oui !", "resp_1", 5, 2))
-    worker = ConversationWorker(database, ai, "gpt-test")
+    ai.generate = AsyncMock(return_value=AIResponse(valid_reply(), "resp_1", 5, 2))
+    worker = ConversationWorker(database, ai, "gpt-test", context_builder=builder())
 
     assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is True
     assert asyncio.run(worker.process_once(now + timedelta(seconds=3))) is False
-    ai.generate.assert_awaited_once_with(["Salut", "Ça va ?"])
+    ai.generate.assert_awaited_once()
+    assert [message.content for message in ai.generate.await_args.args[0].messages] == [
+        "Salut",
+        "Ça va ?",
+    ]
     with database.connect() as connection:
         generation = connection.execute("SELECT * FROM ai_generations").fetchone()
         outbox = connection.execute("SELECT * FROM outbox_messages").fetchone()
@@ -132,7 +174,7 @@ def test_generation_failure_stores_only_exception_type(
     secret = "secret exception body"
     ai = Mock(spec=OpenAIClient)
     ai.generate = AsyncMock(side_effect=RuntimeError(secret))
-    worker = ConversationWorker(database, ai, "gpt-test")
+    worker = ConversationWorker(database, ai, "gpt-test", context_builder=builder())
 
     with caplog.at_level(logging.WARNING):
         asyncio.run(worker.process_once(now + timedelta(seconds=3)))
@@ -168,7 +210,9 @@ def test_outbox_worker_sends_and_records_telegram_message_id(tmp_path: Path) -> 
 def test_worker_run_is_cancellable_without_busy_loop(tmp_path: Path) -> None:
     database, _ = seeded_database(tmp_path)
     ai = Mock(spec=OpenAIClient)
-    worker = ConversationWorker(database, ai, "model", poll_interval=60)
+    worker = ConversationWorker(
+        database, ai, "model", context_builder=builder(), poll_interval=60
+    )
 
     async def cancel_worker() -> None:
         task = asyncio.create_task(worker.run())

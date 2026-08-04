@@ -153,6 +153,12 @@ class ScheduledJobRepository:
             (error_type, now, job_id),
         )
         connection.execute(
+            """UPDATE scheduled_jobs
+            SET due_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, '+5 seconds')
+            WHERE id = ? AND status = 'pending'""",
+            (now, job_id),
+        )
+        connection.execute(
             """UPDATE conversation_buffers
             SET state = CASE
                 WHEN (SELECT status FROM scheduled_jobs WHERE id = ?) = 'failed'
@@ -206,11 +212,11 @@ class OutboxRepository:
                 locked_at = ?, updated_at = ?
                 WHERE id = (SELECT id FROM outbox_messages
                 WHERE attempts < max_attempts AND (
-                    status = 'pending'
+                    (status = 'pending' AND created_at <= ?)
                     OR (status = 'processing' AND locked_at <= ?)
                 ) ORDER BY created_at, id LIMIT 1)
             RETURNING id, user_id, text, attempts""",
-            (now, now, stale_before),
+            (now, now, now, stale_before),
         ).fetchone()
         return (
             None
@@ -248,4 +254,10 @@ class OutboxRepository:
                 locked_at = NULL, last_error_type = ?, updated_at = ?
             WHERE id = ? AND status = 'processing'""",
             (error_type, now, outbox_id),
+        )
+        connection.execute(
+            """UPDATE outbox_messages
+            SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, '+5 seconds')
+            WHERE id = ? AND status = 'pending'""",
+            (now, outbox_id),
         )

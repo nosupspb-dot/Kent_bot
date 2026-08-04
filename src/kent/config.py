@@ -9,6 +9,8 @@ _DEFAULT_APP_ENV = "development"
 _DEFAULT_LOG_LEVEL = "INFO"
 _DEFAULT_KENT_DATABASE_PATH = "data/kent.db"
 _DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+_DEFAULT_CONTEXT_MAX_MESSAGES = 12
+_DEFAULT_CONTEXT_MAX_CHARACTERS = 6000
 _VALID_LOG_LEVELS = frozenset(logging.getLevelNamesMapping())
 
 
@@ -22,6 +24,8 @@ class AppConfig:
     openai_api_key: str | None = field(default=None, repr=False)
     openai_model: str = _DEFAULT_OPENAI_MODEL
     kent_database_path: str = _DEFAULT_KENT_DATABASE_PATH
+    context_max_messages: int = _DEFAULT_CONTEXT_MAX_MESSAGES
+    context_max_characters: int = _DEFAULT_CONTEXT_MAX_CHARACTERS
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -35,6 +39,17 @@ class AppConfig:
         kent_database_path = values.get(
             "KENT_DATABASE_PATH", _DEFAULT_KENT_DATABASE_PATH
         ).strip()
+        try:
+            context_max_messages = int(
+                values.get("CONTEXT_MAX_MESSAGES", str(_DEFAULT_CONTEXT_MAX_MESSAGES))
+            )
+            context_max_characters = int(
+                values.get(
+                    "CONTEXT_MAX_CHARACTERS", str(_DEFAULT_CONTEXT_MAX_CHARACTERS)
+                )
+            )
+        except ValueError as exc:
+            raise ValueError("Context limits must be integers") from exc
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
         if openai_api_key is not None:
@@ -49,6 +64,8 @@ class AppConfig:
             raise ValueError("KENT_DATABASE_PATH must not be empty")
         if not openai_model:
             raise ValueError("OPENAI_MODEL must not be empty")
+        if context_max_messages < 1 or context_max_characters < 1:
+            raise ValueError("Context limits must be positive")
 
         return cls(
             app_env=app_env,
@@ -57,6 +74,8 @@ class AppConfig:
             openai_api_key=openai_api_key,
             openai_model=openai_model,
             kent_database_path=kent_database_path,
+            context_max_messages=context_max_messages,
+            context_max_characters=context_max_characters,
         )
 
     def require_telegram_bot_token(self) -> str:
