@@ -1,4 +1,4 @@
-# ruff: noqa: E501
+# ruff: noqa: E501,E402
 """Offline coverage for Kent's deterministic life engine."""
 
 import asyncio
@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -30,11 +31,11 @@ def db(tmp_path: Path) -> Database:
     return database
 
 
-def user(c: sqlite3.Connection) -> int:
+def user(c: sqlite3.Connection, tid: int = 1) -> int:
     now = datetime(2026, 8, 5, tzinfo=UTC).isoformat()
     cur = c.execute(
-        "INSERT INTO users(telegram_user_id,telegram_chat_id,first_name,created_at,updated_at) VALUES (1,1,'Jean',?,?)",
-        (now, now),
+        "INSERT INTO users(telegram_user_id,telegram_chat_id,first_name,created_at,updated_at) VALUES (?,?,'Jean',?,?)",
+        (tid, tid, now, now),
     )
     return int(cur.lastrowid or 0)
 
@@ -50,6 +51,19 @@ def msg(c: sqlite3.Connection, uid: int, text: str, n: int = 1) -> int:
         (uid, n, text, now),
     )
     return int(cur.lastrowid or 0)
+
+
+def _generation(c: sqlite3.Connection, uid: int, n: int) -> int:
+    from kent.repositories import AIGenerationRepository
+
+    now = datetime(2026, 8, 5, tzinfo=UTC).isoformat()
+    job = c.execute(
+        "INSERT INTO scheduled_jobs(user_id,job_type,due_at,payload_json,idempotency_key,created_at,updated_at) VALUES (?,'conversation',?,'{}',?,?,?)",
+        (uid, now, f"gen-{n}", now, now),
+    ).lastrowid
+    assert job is not None
+    AIGenerationRepository().start(c, job_id=int(job), model="m", now=now)
+    return AIGenerationRepository().generation_id(c, job_id=int(job))
 
 
 def valid(event_ids: list[int] | None = None) -> str:
@@ -105,7 +119,7 @@ def test_state_and_delay_modes_are_deterministic(tmp_path: Path) -> None:
     database = db(tmp_path)
     sched = KentScheduleService(database)
     state = KentStateService(database, sched)
-    work = state.state_at(datetime(2026, 8, 5, 8, 30, tzinfo=ZoneInfo("Europe/Paris")))
+    work = state.state_at(datetime(2026, 8, 5, 10, 30, tzinfo=ZoneInfo("Europe/Paris")))
     lunch = state.state_at(
         datetime(2026, 8, 5, 12, 30, tzinfo=ZoneInfo("Europe/Paris"))
     )
@@ -222,3 +236,320 @@ def test_storyline_context_validation_and_disclosure(tmp_path: Path) -> None:
             .events
             == ()
         )
+
+
+from aiogram.types import Chat, Message, Update, User
+
+from kent.application import _supervise_worker
+from kent.repositories import (
+    ConversationBufferRepository,
+    MessageRepository,
+    TelegramUpdateRepository,
+    UserRepository,
+)
+from kent.resources.life import (
+    ActivityChoice,
+    DelayRule,
+    DelayRules,
+    ScheduleBlockRule,
+    ScheduleRules,
+    StorylineRules,
+    StorylineTemplate,
+    load_delay_rules,
+    load_schedule_rules,
+    load_storyline_rules,
+)
+from kent.services.incoming_message_service import IncomingMessageService
+from kent.services.queue_service import ConversationBufferService
+
+
+def _update(update_id: int, message_id: int, text: str, when: datetime) -> Update:
+    return Update(
+        update_id=update_id,
+        message=Message(
+            message_id=message_id,
+            date=when,
+            chat=Chat(id=42, type="private"),
+            from_user=User(id=42, is_bot=False, first_name="Jean"),
+            text=text,
+        ),
+    )
+
+
+def _wired_service(
+    database: Database, mode: str = "fast_test", quiet: int = 2
+) -> IncomingMessageService:
+    sched = KentScheduleService(database)
+    state = KentStateService(database, sched)
+    planner = ResponseDelayPlanner(database, state, sched, mode)
+    buffers = ConversationBufferRepository()
+    return IncomingMessageService(
+        database,
+        UserRepository(),
+        TelegramUpdateRepository(),
+        MessageRepository(),
+        buffers,
+        ConversationBufferService(
+            database,
+            buffers,
+            quiet_period=timedelta(seconds=quiet),
+            delay_planner=planner,
+            urgency_classifier=UrgencyClassifier(),
+        ),
+        state,
+        sched,
+    )
+
+
+def test_incoming_message_full_path_creates_delay_decision_and_uses_modes(
+    tmp_path: Path,
+) -> None:
+    when = datetime(2026, 8, 5, 10, 30, tzinfo=ZoneInfo("Europe/Paris"))
+    for mode in ("production", "fast_test", "no_delay"):
+        database = db(tmp_path / mode)
+        assert _wired_service(database, mode, quiet=5).register(
+            _update(1, 1, "Salut", when)
+        )
+        with database.connect() as c:
+            row = c.execute(
+                "SELECT sj.due_at, d.runtime_mode, d.base_delay_seconds, d.jitter_seconds, d.bypass_reason FROM scheduled_jobs sj JOIN response_delay_decisions d ON d.scheduled_job_id=sj.id"
+            ).fetchone()
+        due = datetime.fromisoformat(row[0])
+        assert row[1] == mode
+        assert due >= when.astimezone(UTC) + timedelta(seconds=5)
+        if mode == "production":
+            assert row[2] >= 180
+        if mode == "fast_test":
+            assert 0 < row[2] <= 7
+        if mode == "no_delay":
+            assert tuple(row[2:5]) == (0, 0, "no_delay_mode")
+
+
+def test_incoming_second_duplicate_processing_and_command_behaviour(
+    tmp_path: Path,
+) -> None:
+    database = db(tmp_path)
+    service = _wired_service(database, "fast_test", quiet=9)
+    now = datetime(2026, 8, 5, 12, tzinfo=UTC)
+    assert service.register(_update(10, 10, "срочно но не опасно", now))
+    assert service.register(_update(11, 11, "ещё", now + timedelta(seconds=1)))
+    assert not service.register(
+        _update(11, 11, "duplicate", now + timedelta(seconds=1))
+    )
+    with database.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM scheduled_jobs").fetchone()[0] == 1
+        assert (
+            c.execute("SELECT COUNT(*) FROM response_delay_decisions").fetchone()[0]
+            == 1
+        )
+        first = c.execute(
+            "SELECT jitter_seconds, bypass_reason FROM response_delay_decisions"
+        ).fetchone()
+        due = datetime.fromisoformat(
+            c.execute("SELECT due_at FROM scheduled_jobs").fetchone()[0]
+        )
+        c.execute("UPDATE scheduled_jobs SET status='processing'")
+    assert first[1] == "none"
+    assert due >= now + timedelta(seconds=10)
+    assert service.register(_update(12, 12, "пожар в доме", now + timedelta(seconds=2)))
+    assert service.register(_update(13, 13, "/kent", now + timedelta(seconds=3)))
+    with database.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM scheduled_jobs").fetchone()[0] == 2
+        assert (
+            c.execute("SELECT COUNT(*) FROM response_delay_decisions").fetchone()[0]
+            == 2
+        )
+        assert (
+            c.execute(
+                "SELECT bypass_reason FROM response_delay_decisions ORDER BY id DESC LIMIT 1"
+            ).fetchone()[0]
+            == "urgent_safety"
+        )
+
+
+def test_yaml_rules_affect_schedule_delay_and_storyline(tmp_path: Path) -> None:
+    schedule_rules = ScheduleRules(
+        "Europe/Paris",
+        (
+            ScheduleBlockRule(
+                "00:00",
+                "12:00",
+                ActivityChoice("sleeping", "home", "unavailable", "calm", 10),
+            ),
+            ScheduleBlockRule(
+                "12:00",
+                "18:15",
+                ActivityChoice("free", "home", "available", "good", 90),
+            ),
+        ),
+        (ActivityChoice("tennis", "tennis_court", "limited", "good", 77),),
+        ("23:00",),
+        (
+            ScheduleBlockRule(
+                "00:00",
+                "10:00",
+                ActivityChoice("sleeping", "home", "unavailable", "calm", 10),
+            ),
+            ScheduleBlockRule(
+                "10:00",
+                "12:00",
+                ActivityChoice("free", "home", "available", "good", 90),
+            ),
+            ScheduleBlockRule(
+                "12:00",
+                "13:00",
+                ActivityChoice("lunch", "restaurant", "available", "good", 80),
+            ),
+            ScheduleBlockRule(
+                "18:00",
+                "23:00",
+                ActivityChoice("relaxing", "home", "available", "relaxed", 50),
+            ),
+            ScheduleBlockRule(
+                "23:00",
+                "00:00",
+                ActivityChoice("sleeping", "home", "unavailable", "calm", 10),
+            ),
+        ),
+        (ActivityChoice("cycling", "cycling_route", "limited", "good", 77),),
+        {},
+    )
+    database = db(tmp_path)
+    sched = KentScheduleService(database, rules=schedule_rules)
+    sched.ensure_plan(date(2026, 8, 6))
+    with database.connect() as c:
+        assert (
+            c.execute(
+                "SELECT activity FROM kent_schedule_blocks WHERE block_key='b03'"
+            ).fetchone()[0]
+            == "tennis"
+        )
+    delay_rules = DelayRules(
+        1000,
+        {
+            "morning_routine": DelayRule(1, 0, 0),
+            "free": DelayRule(123, 0, 0),
+            "sleeping": DelayRule(0, 0, 0),
+        },
+        {"available": DelayRule(6, 0, 0)},
+    )
+    state = KentStateService(database, sched)
+    with database.connect() as c:
+        uid = user(c)
+        job = c.execute(
+            "INSERT INTO scheduled_jobs(user_id,job_type,due_at,payload_json,idempotency_key,created_at,updated_at) VALUES (?,'conversation',?,'{}','yaml',?,?)",
+            (
+                uid,
+                datetime(2026, 8, 5, tzinfo=UTC).isoformat(),
+                datetime(2026, 8, 5, tzinfo=UTC).isoformat(),
+                datetime(2026, 8, 5, tzinfo=UTC).isoformat(),
+            ),
+        ).lastrowid
+        assert job is not None
+    assert (
+        ResponseDelayPlanner(database, state, sched, "fast_test", delay_rules)
+        .plan(
+            scheduled_job_id=job,
+            user_id=uid,
+            requested_at=datetime(2026, 8, 5, 13, tzinfo=UTC),
+            idempotency_key="yaml",
+        )
+        .base_delay_seconds
+        == 6
+    )
+    story_rules = StorylineRules(
+        3, 9, {"bicycle_noise": StorylineTemplate(9, ("step one", "step two"))}
+    )
+    KentStorylineService(database, rules=story_rules).maintain(
+        datetime(2026, 8, 5, tzinfo=UTC)
+    )
+    with database.connect() as c:
+        assert (
+            c.execute("SELECT next_event_due_at FROM kent_storylines").fetchone()[0]
+            == (datetime(2026, 8, 5, tzinfo=UTC) + timedelta(hours=9)).isoformat()
+        )
+    assert (
+        load_schedule_rules().weekday_evenings
+        and load_delay_rules().production
+        and load_storyline_rules().storylines
+    )
+
+
+def test_reserved_event_association_and_other_user_visibility(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    now = datetime(2026, 8, 5, tzinfo=UTC)
+    KentStorylineService(database).maintain(now)
+    KentStorylineService(database).maintain(now)
+    with database.connect() as c:
+        uid1 = user(c, 1)
+        uid2 = user(c, 2)
+        event_id = int(c.execute("SELECT id FROM kent_events LIMIT 1").fetchone()[0])
+        gen1 = _generation(c, uid1, 701)
+        out1 = OutboxRepository().enqueue(
+            c, user_id=uid1, text="x", idempotency_key="life1", now=now.isoformat()
+        )
+        from kent.repositories import AIGenerationRepository
+
+        AIGenerationRepository().reserve_disclosures(
+            c,
+            generation_id=gen1,
+            user_id=uid1,
+            outbox_message_id=out1,
+            used_event_ids=(event_id,),
+            now=now.isoformat(),
+        )
+        gen2 = _generation(c, uid1, 702)
+        out2 = OutboxRepository().enqueue(
+            c, user_id=uid1, text="y", idempotency_key="life2", now=now.isoformat()
+        )
+        AIGenerationRepository().reserve_disclosures(
+            c,
+            generation_id=gen2,
+            user_id=uid1,
+            outbox_message_id=out2,
+            used_event_ids=(event_id,),
+            now=now.isoformat(),
+        )
+        row = c.execute(
+            "SELECT ai_generation_id,outbox_message_id,status FROM event_disclosures WHERE user_id=?",
+            (uid1,),
+        ).fetchone()
+        assert tuple(row) == (gen1, out1, "reserved")
+        assert (
+            LifeContextSelector()
+            .select(c, user_id=uid1, current_text="kent", now=now)
+            .events
+            == ()
+        )
+        assert (
+            LifeContextSelector()
+            .select(c, user_id=uid2, current_text="kent", now=now)
+            .events
+        )
+        c.execute("UPDATE outbox_messages SET status='sent' WHERE id=?", (out1,))
+    assert asyncio.run(LifeDisclosureWorker(database).process_once(now))
+    with database.connect() as c:
+        assert (
+            LifeContextSelector()
+            .select(c, user_id=uid1, current_text="kent", now=now)
+            .events
+            == ()
+        )
+
+
+def test_worker_supervision_restarts_with_backoff(monkeypatch: Any) -> None:
+    calls: dict[str, Any] = {"n": 0, "sleep": []}
+
+    async def failing() -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise asyncio.CancelledError
+        raise RuntimeError("boom")
+
+    async def fake_sleep(seconds: float) -> None:
+        calls["sleep"].append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_supervise_worker("x", failing))
+    assert calls["sleep"] == [1.0, 2.0]

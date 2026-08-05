@@ -1,18 +1,38 @@
-timezone: Europe/Paris
-weekday_evenings:
-  - {activity: chores, location: home, availability: normal, mood: calm, energy: 55}
-  - {activity: cycling, location: cycling_route, availability: limited, mood: good, energy: 70}
-  - {activity: family, location: family_home, availability: limited, mood: relaxed, energy: 60}
-  - {activity: friends, location: friend_home, availability: limited, mood: good, energy: 65}
-  - {activity: tennis, location: tennis_court, availability: limited, mood: good, energy: 68}
-  - {activity: free, location: home, availability: available, mood: relaxed, energy: 62}
-weekend_days:
-  - [cycling, cycling_route, limited, good, 75]
-  - [tennis, tennis_court, limited, good, 72]
-  - [family, family_home, limited, relaxed, 64]
-  - [friends, friend_home, limited, good, 66]
-  - [chores, home, normal, calm, 56]
-  - [relaxing, home, available, relaxed, 58]
-  - [watching_event, home, normal, focused, 55]
-special_dates:
-  '2026-12-25': special
+{
+  "timezone": "Europe/Paris",
+  "weekday_blocks": [
+    ["00:00", "06:30", "sleeping", "home", "unavailable", 30, "calm"],
+    ["06:30", "07:15", "morning_routine", "home", "normal", 62, "calm"],
+    ["07:15", "08:00", "commuting", "road", "limited", 65, "focused"],
+    ["08:00", "12:00", "working", "garage", "limited", 74, "focused"],
+    ["12:00", "13:00", "lunch", "café", "available", 68, "good"],
+    ["13:00", "17:30", "working", "garage", "limited", 66, "focused"],
+    ["17:30", "18:15", "commuting", "road", "limited", 55, "tired"]
+  ],
+  "weekday_evenings": [
+    ["chores", "home", "normal", "calm", 55],
+    ["cycling", "cycling_route", "limited", "good", 70],
+    ["family", "family_home", "limited", "relaxed", 60],
+    ["friends", "friend_home", "limited", "good", 65],
+    ["tennis", "tennis_court", "limited", "good", 68],
+    ["free", "home", "available", "relaxed", 62]
+  ],
+  "weekday_bedtimes": ["23:00", "23:30"],
+  "weekend_blocks": [
+    ["00:00", "08:30", "sleeping", "home", "unavailable", 32, "calm"],
+    ["08:30", "10:00", "morning_routine", "home", "available", 60, "relaxed"],
+    ["12:30", "14:00", "lunch", "restaurant", "available", 68, "good"],
+    ["18:30", "23:30", "relaxing", "home", "available", 58, "relaxed"],
+    ["23:30", "00:00", "sleeping", "home", "unavailable", 35, "calm"]
+  ],
+  "weekend_days": [
+    ["cycling", "cycling_route", "limited", "good", 75],
+    ["tennis", "tennis_court", "limited", "good", 72],
+    ["family", "family_home", "limited", "relaxed", 64],
+    ["friends", "friend_home", "limited", "good", 66],
+    ["chores", "home", "normal", "calm", 56],
+    ["relaxing", "home", "available", "relaxed", 58],
+    ["watching_event", "home", "normal", "focused", 55]
+  ],
+  "special_dates": {"2026-12-25": "special"}
+}

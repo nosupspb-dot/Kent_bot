@@ -102,9 +102,17 @@ class ContextBuilder:
         kent_state = (
             self._kent_state_service.state_at() if self._kent_state_service else None
         )
+        state_reserved = 0
+        if kent_state is not None:
+            state_reserved = len(
+                f"Trusted current Kent life state: activity={kent_state.activity}; location={kent_state.location}; availability={kent_state.availability}; mood={kent_state.mood}; energy={kent_state.energy_level}."
+            )
         life_context = (
             self._life_context_selector.select(
-                connection, user_id=user_id, current_text=current_text
+                connection,
+                user_id=user_id,
+                current_text=current_text,
+                reserved_chars=state_reserved,
             )
             if self._life_context_selector
             else None
@@ -122,8 +130,12 @@ class ContextBuilder:
                 " Use this as state at generation time. Do not expose technical IDs. "
                 "Do not invent life events not supplied below."
             )
-        if life_context and life_context.events:
-            lines = ["Trusted controlled life events (optional to mention naturally):"]
+        if life_context and (life_context.summaries or life_context.events):
+            lines = [
+                "Trusted Kent life continuity and events (optional to mention naturally):"
+            ]
+            for summary in life_context.summaries:
+                lines.append(f"- {summary}")
             for event in life_context.events:
                 lines.append(f"[E{event.id}] {event.text}")
             instructions += "\n" + "\n".join(lines)

@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
@@ -25,7 +27,7 @@ from kent.repositories import (
     UserRepository,
 )
 from kent.resources.loader import load_prompts
-from kent.services import IncomingMessageService
+from kent.services import ConversationBufferService, IncomingMessageService
 from kent.services.context_builder import ContextBuilder
 from kent.services.kent_schedule_service import KentScheduleService
 from kent.services.kent_state_service import KentStateService
@@ -33,6 +35,8 @@ from kent.services.kent_storyline_service import KentStorylineService
 from kent.services.life_context_selector import LifeContextSelector
 from kent.services.memory_candidate_validator import MemoryCandidateValidator
 from kent.services.memory_selector import MemorySelector
+from kent.services.response_delay_planner import ResponseDelayPlanner
+from kent.services.urgency_classifier import UrgencyClassifier
 from kent.workers import (
     ConversationWorker,
     LifeDisclosureWorker,
@@ -42,6 +46,26 @@ from kent.workers import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _supervise_worker(
+    name: str, worker_coro_factory: Callable[[], Awaitable[None]]
+) -> None:
+    backoff = 1.0
+    while True:
+        try:
+            await worker_coro_factory()
+            _LOGGER.error(
+                "worker exited unexpectedly (worker=%s, error_type=Completed)", name
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _LOGGER.error(
+                "worker failed (worker=%s, error_type=%s)", name, type(exc).__name__
+            )
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, 30.0)
 
 
 async def run_async(config: AppConfig) -> None:
@@ -68,6 +92,17 @@ async def run_async(config: AppConfig) -> None:
         schedule_service.ensure_today_and_tomorrow(
             days_ahead=config.life_plan_days_ahead
         )
+    urgency_classifier = UrgencyClassifier()
+    delay_planner = ResponseDelayPlanner(
+        database, state_service, schedule_service, config.kent_runtime_mode
+    )
+    buffer_service = ConversationBufferService(
+        database,
+        ConversationBufferRepository(),
+        quiet_period=timedelta(seconds=config.buffer_quiet_seconds),
+        delay_planner=delay_planner,
+        urgency_classifier=urgency_classifier,
+    )
     memory_validator = MemoryCandidateValidator(
         min_confidence=config.memory_min_confidence,
         min_importance=config.memory_min_importance,
@@ -97,6 +132,7 @@ async def run_async(config: AppConfig) -> None:
         TelegramUpdateRepository(),
         MessageRepository(),
         ConversationBufferRepository(),
+        buffer_service,
         state_service,
         schedule_service,
     )
@@ -129,40 +165,58 @@ async def run_async(config: AppConfig) -> None:
             )
             tasks.append(
                 asyncio.create_task(
-                    ConversationWorker(
-                        database,
-                        ai_client,
-                        config.openai_model,
-                        context_builder=context_builder,
-                        memory_validator=memory_validator,
-                        summary_max_characters=config.summary_max_characters,
-                    ).run(),
+                    _supervise_worker(
+                        "conversation-worker",
+                        lambda: ConversationWorker(
+                            database,
+                            ai_client,
+                            config.openai_model,
+                            context_builder=context_builder,
+                            memory_validator=memory_validator,
+                            summary_max_characters=config.summary_max_characters,
+                        ).run(),
+                    ),
                     name="conversation-worker",
                 )
             )
         tasks.append(
             asyncio.create_task(
-                LifeMaintenanceWorker(
-                    schedule_service,
-                    state_service,
-                    storyline_service,
-                    interval_seconds=config.life_maintenance_interval_seconds,
-                    days_ahead=config.life_plan_days_ahead,
-                ).run(),
+                _supervise_worker(
+                    "life-maintenance-worker",
+                    lambda: LifeMaintenanceWorker(
+                        schedule_service,
+                        state_service,
+                        storyline_service,
+                        interval_seconds=config.life_maintenance_interval_seconds,
+                        days_ahead=config.life_plan_days_ahead,
+                    ).run(),
+                ),
                 name="life-maintenance-worker",
             )
         )
         tasks.append(
             asyncio.create_task(
-                LifeDisclosureWorker(database).run(), name="life-disclosure-worker"
+                _supervise_worker(
+                    "life-disclosure-worker",
+                    lambda: LifeDisclosureWorker(database).run(),
+                ),
+                name="life-disclosure-worker",
             )
         )
         tasks.append(
-            asyncio.create_task(OutboxWorker(database, bot).run(), name="outbox-worker")
+            asyncio.create_task(
+                _supervise_worker(
+                    "outbox-worker", lambda: OutboxWorker(database, bot).run()
+                ),
+                name="outbox-worker",
+            )
         )
         tasks.append(
             asyncio.create_task(
-                MemoryCommitWorker(database).run(), name="memory-commit-worker"
+                _supervise_worker(
+                    "memory-commit-worker", lambda: MemoryCommitWorker(database).run()
+                ),
+                name="memory-commit-worker",
             )
         )
         await run_polling(bot, dispatcher)

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from kent.ai.versions import SCHEDULE_RULES_VERSION
 from kent.db import Database
+from kent.resources.life import ActivityChoice, ScheduleRules, load_schedule_rules
 
 PARIS_TZ = "Europe/Paris"
 
@@ -28,10 +29,16 @@ class ScheduleBlock:
 
 
 class KentScheduleService:
-    def __init__(self, database: Database, timezone: str = PARIS_TZ) -> None:
+    def __init__(
+        self,
+        database: Database,
+        timezone: str = PARIS_TZ,
+        rules: ScheduleRules | None = None,
+    ) -> None:
         self._database = database
-        self.timezone = timezone
-        self.tz = ZoneInfo(timezone)
+        self._rules = rules or load_schedule_rules()
+        self.timezone = timezone or self._rules.timezone
+        self.tz = ZoneInfo(self.timezone)
 
     def ensure_today_and_tomorrow(
         self, now: datetime | None = None, days_ahead: int = 2
@@ -57,7 +64,7 @@ class KentScheduleService:
         seed = self._seed(key)
         day_type = (
             "special"
-            if key == "2026-12-25"
+            if key in self._rules.special_dates
             else ("weekend" if local_date.weekday() >= 5 else "weekday")
         )
         cur = c.execute(
@@ -161,7 +168,7 @@ class KentScheduleService:
             return datetime.combine(d, time(h, m), self.tz).astimezone(UTC)
 
         def pack(
-            start: str, end: str, a: str, location: str, av: str, en: int, mood: str
+            start: str, end: str, choice: ActivityChoice
         ) -> tuple[str, str, str, str, str, int, str]:
             end_h, end_m = map(int, end.split(":"))
             e = datetime.combine(
@@ -170,67 +177,57 @@ class KentScheduleService:
                 self.tz,
             ).astimezone(UTC)
             return (
-                a,
-                location,
-                av,
+                choice.activity,
+                choice.location,
+                choice.availability,
                 iso(start).isoformat(),
                 e.isoformat(),
-                int(en),
-                mood,
+                choice.energy,
+                choice.mood,
             )
 
         if day_type == "weekday":
-            evening = [
-                ("chores", "home", "normal", "calm", 55),
-                ("cycling", "cycling_route", "limited", "good", 70),
-                ("family", "family_home", "limited", "relaxed", 60),
-                ("friends", "friend_home", "limited", "good", 65),
-                ("tennis", "tennis_court", "limited", "good", 68),
-                ("free", "home", "available", "relaxed", 62),
-            ][int(seed[:2], 16) % 6]
-            bed = "23:30" if int(seed[2:4], 16) % 2 else "23:00"
-            base = [
-                pack("00:00", "06:30", "sleeping", "home", "unavailable", 30, "calm"),
-                pack("06:30", "07:15", "morning_routine", "home", "normal", 62, "calm"),
-                pack("07:15", "08:00", "commuting", "road", "limited", 65, "focused"),
-                pack("08:00", "12:00", "working", "garage", "limited", 74, "focused"),
-                pack("12:00", "13:00", "lunch", "café", "available", 68, "good"),
-                pack("13:00", "17:30", "working", "garage", "limited", 66, "focused"),
-                pack("17:30", "18:15", "commuting", "road", "limited", 55, "tired"),
-                pack(
-                    "18:15",
-                    bed,
-                    evening[0],
-                    evening[1],
-                    evening[2],
-                    evening[4],
-                    evening[3],
-                ),
+            evening = self._rules.weekday_evenings[
+                int(seed[:2], 16) % len(self._rules.weekday_evenings)
             ]
+            bed = self._rules.weekday_bedtimes[
+                int(seed[2:4], 16) % len(self._rules.weekday_bedtimes)
+            ]
+            base = [
+                pack(rule.start, rule.end, rule.choice)
+                for rule in self._rules.weekday_blocks
+            ]
+            base.append(pack("18:15", bed, evening))
             base.append(
-                pack(bed, "00:00", "sleeping", "home", "unavailable", 35, "calm")
+                pack(
+                    bed,
+                    "00:00",
+                    ActivityChoice("sleeping", "home", "unavailable", "calm", 35),
+                )
             )
             return base
-        day = [
-            ("cycling", "cycling_route", "limited", "good", 75),
-            ("tennis", "tennis_court", "limited", "good", 72),
-            ("family", "family_home", "limited", "relaxed", 64),
-            ("friends", "friend_home", "limited", "good", 66),
-            ("chores", "home", "normal", "calm", 56),
-            ("relaxing", "home", "available", "relaxed", 58),
-            ("watching_event", "home", "normal", "focused", 55),
-        ][int(seed[:2], 16) % 7]
-        return [
-            pack("00:00", "08:30", "sleeping", "home", "unavailable", 32, "calm"),
-            pack(
-                "08:30", "10:00", "morning_routine", "home", "available", 60, "relaxed"
-            ),
-            pack("10:00", "12:30", day[0], day[1], day[2], day[4], day[3]),
-            pack("12:30", "14:00", "lunch", "restaurant", "available", 68, "good"),
-            pack("14:00", "18:30", day[0], day[1], day[2], day[4], day[3]),
-            pack("18:30", "23:30", "relaxing", "home", "available", 58, "relaxed"),
-            pack("23:30", "00:00", "sleeping", "home", "unavailable", 35, "calm"),
+        day = self._rules.weekend_days[
+            int(seed[:2], 16) % len(self._rules.weekend_days)
         ]
+        return (
+            [
+                pack(rule.start, rule.end, rule.choice)
+                for rule in self._rules.weekend_blocks[:2]
+            ]
+            + [
+                pack("10:00", "12:30", day),
+                pack(
+                    self._rules.weekend_blocks[2].start,
+                    self._rules.weekend_blocks[2].end,
+                    self._rules.weekend_blocks[2].choice,
+                ),
+                pack("14:00", "18:30", day),
+            ]
+            + [
+                pack(rule.start, rule.end, rule.choice)
+                for rule in self._rules.weekend_blocks[3:]
+            ]
+        )
 
     @staticmethod
     def _seed(value: str) -> str:

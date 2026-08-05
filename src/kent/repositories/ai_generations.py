@@ -260,7 +260,13 @@ class AIGenerationRepository:
             connection.execute(
                 """INSERT INTO event_disclosures(kent_event_id,user_id,ai_generation_id,outbox_message_id,status,selected_at,updated_at,created_at)
                 VALUES (?, ?, ?, ?, 'reserved', ?, ?, ?)
-                ON CONFLICT(kent_event_id,user_id) DO UPDATE SET status=CASE WHEN status='disclosed' THEN status ELSE 'reserved' END, ai_generation_id=CASE WHEN status='disclosed' THEN ai_generation_id ELSE excluded.ai_generation_id END, outbox_message_id=CASE WHEN status='disclosed' THEN outbox_message_id ELSE excluded.outbox_message_id END, selected_at=CASE WHEN status='disclosed' THEN selected_at ELSE excluded.selected_at END, updated_at=excluded.updated_at""",
+                ON CONFLICT(kent_event_id,user_id) DO UPDATE SET
+                    status='reserved',
+                    ai_generation_id=excluded.ai_generation_id,
+                    outbox_message_id=excluded.outbox_message_id,
+                    selected_at=excluded.selected_at,
+                    updated_at=excluded.updated_at
+                WHERE event_disclosures.status='available'""",
                 (event_id, user_id, generation_id, outbox_message_id, now, now, now),
             )
 

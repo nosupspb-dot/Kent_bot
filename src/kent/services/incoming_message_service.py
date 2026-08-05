@@ -2,7 +2,7 @@
 """Transactional persistence around Telegram update handling."""
 
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from aiogram.types import Message, Update
 
@@ -16,6 +16,7 @@ from kent.repositories import (
 )
 from kent.services.kent_schedule_service import KentScheduleService
 from kent.services.kent_state_service import KentStateService
+from kent.services.queue_service import ConversationBufferService
 
 
 class IncomingMessageService:
@@ -28,6 +29,7 @@ class IncomingMessageService:
         updates: TelegramUpdateRepository,
         messages: MessageRepository,
         buffers: ConversationBufferRepository,
+        buffer_service: ConversationBufferService | None = None,
         kent_state_service: KentStateService | None = None,
         kent_schedule_service: KentScheduleService | None = None,
     ) -> None:
@@ -36,6 +38,9 @@ class IncomingMessageService:
         self._updates = updates
         self._messages = messages
         self._buffers = buffers
+        self._buffer_service = buffer_service or ConversationBufferService(
+            database, buffers
+        )
         self._memory = MemoryRepository()
         self._kent_state_service = kent_state_service
         self._kent_schedule_service = kent_schedule_service
@@ -83,13 +88,13 @@ class IncomingMessageService:
                     )
                     current = datetime.now(UTC)
                     if not message.text.lstrip().startswith("/"):
-                        self._buffers.append(
+                        self._buffer_service.append_in_connection(
                             connection,
                             user_id=user_id,
                             message_id=message_id,
-                            message_at=message.date.astimezone(UTC).isoformat(),
-                            due_at=(current + timedelta(seconds=2)).isoformat(),
-                            now=current.isoformat(),
+                            message_text=message.text,
+                            message_at=message.date.astimezone(UTC),
+                            now=current,
                         )
         return True
 

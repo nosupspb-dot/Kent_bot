@@ -63,6 +63,7 @@ CREATE TABLE kent_storylines (
     next_event_due_at TEXT,
     completed_at TEXT,
     canonical_summary TEXT,
+    progress_summary TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
