@@ -108,3 +108,72 @@ python -m pip install -e ".[dev]"
 pytest
 OPENAI_API_KEY=... TELEGRAM_BOT_TOKEN=... python -m kent
 ```
+
+## Durable user memory and privacy
+
+Kent now has a first durable, SQLite-backed memory layer for ordinary long-term
+conversation context. It can remember only allowlisted, useful categories such as
+preferred name, French goals, relocation plans, work, family, interests,
+preferences, important plans, and communication preferences. Shared topics, open
+loops, short dialogue summaries, and a deterministic relationship stage are stored
+separately from the raw message history.
+
+Kent does **not** automatically save sensitive or forbidden information: secrets,
+passwords, API keys, tokens, payment cards, bank details, identity documents,
+precise home addresses, coordinates, phone numbers, email addresses, medical,
+intimate, religious, political, legal, criminal, or financial details. The model
+may only propose memory candidates in its normal Structured Output response; local
+privacy validation makes the final decision and rejected sensitive text is not
+stored.
+
+Memory is durable but conservative. The conversation worker creates only a
+`pending` memory batch after a valid AI reply and outbox row exist. Facts, topics,
+open loops, summaries, and relationship progression are committed by a separate
+memory worker only after the related outbox message has status `sent`. If Telegram
+delivery fails, the batch is discarded; if the process restarts after send but
+before commit, the pending batch is recovered and committed idempotently.
+
+The context builder selects memory deterministically without embeddings, vector
+databases, web search, or extra OpenAI calls. Preferred names can be included
+stably; other facts require keyword overlap, importance, recency, confirmations,
+open loops, or shared topic relevance. Selected memory is compact and treated as
+untrusted context, not as system instructions, so Kent should not mechanically list
+the saved profile.
+
+Telegram memory commands work without `OPENAI_API_KEY` and do not call OpenAI:
+
+- `/memory` shows memory status, active facts, shared topics, open loops, and the
+  relationship stage.
+- `/memory why F12` explains one fact with its category, value, dates, source quote,
+  and latest context-selection reason if available.
+- `/forget F12`, `/forget T7`, or `/forget L4` deletes one current-user memory item.
+- `/forget all` deletes derivative memory for the current user and resets the
+  relationship state to `new`. It does not delete the user record, Telegram update
+  deduplication, raw `messages`, `ai_generations`, or technical journals in this
+  stage.
+- `/privacy` explains what can and cannot be remembered.
+- `/privacy off` stops new memory creation, selection, summaries, open loops, and
+  relationship progression while keeping existing data until `/forget all`.
+- `/privacy on` re-enables memory use and creation.
+
+Kent's own life/schedule, initiative messages, Learning Engine, spaced repetition,
+voice, photos, web search, PostgreSQL, embeddings, and vector database are still
+not implemented in this stage.
+
+Additional memory and summary environment settings:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MEMORY_MIN_CONFIDENCE` | `0.75` | Minimum model confidence before local memory acceptance |
+| `MEMORY_MIN_IMPORTANCE` | `0.45` | Minimum importance before local memory acceptance |
+| `MEMORY_MAX_VALUE_LENGTH` | `240` | Maximum stored candidate value length |
+| `MEMORY_MAX_CANDIDATES` | `5` | Maximum candidates considered from one response |
+| `MEMORY_FACT_LIMIT` | `6` | Maximum facts selected for context |
+| `MEMORY_LOOP_LIMIT` | `3` | Maximum open loops selected for context |
+| `MEMORY_TOPIC_LIMIT` | `3` | Maximum shared topics selected for context |
+| `MEMORY_SUMMARY_LIMIT` | `2` | Maximum recent summaries selected for context |
+| `MEMORY_CONTEXT_CHAR_LIMIT` | `1800` | Character budget for selected memory context |
+| `SUMMARY_TRIGGER_UNSUMMARIZED_MESSAGES` | `8` | Unsummarized sent-message threshold |
+| `SUMMARY_TRIGGER_UNSUMMARIZED_CHARACTERS` | `2500` | Unsummarized character threshold |
+| `SUMMARY_MAX_CHARACTERS` | `800` | Maximum accepted summary delta length |
+| `SUMMARY_CONTEXT_LIMIT` | `2` | Summary selection limit |

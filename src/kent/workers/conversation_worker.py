@@ -11,11 +11,16 @@ from kent.ai.response import FALLBACK_REPLY, ResponseValidationError, validate_r
 from kent.db import Database
 from kent.repositories import (
     AIGenerationRepository,
+    MemoryRepository,
     OutboxRepository,
     ScheduledJobRepository,
 )
 from kent.services import ScheduledJobService
 from kent.services.context_builder import ContextBuilder
+from kent.services.memory_candidate_validator import (
+    MemoryCandidateValidator,
+    MemoryPrivacyPolicy,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +41,8 @@ class ConversationWorker:
         model: str,
         *,
         context_builder: ContextBuilder,
+        memory_validator: MemoryCandidateValidator | None = None,
+        summary_max_characters: int = 800,
         poll_interval: float = 0.5,
     ) -> None:
         self._database = database
@@ -46,6 +53,10 @@ class ConversationWorker:
         self._jobs = ScheduledJobService(database, ScheduledJobRepository())
         self._generations = AIGenerationRepository()
         self._outbox = OutboxRepository()
+        self._memory = MemoryRepository()
+        self._memory_validator = memory_validator or MemoryCandidateValidator()
+        self._summary_max_characters = summary_max_characters
+        self._summary_privacy = MemoryPrivacyPolicy(summary_max_characters)
 
     async def process_once(self, now: datetime | None = None) -> bool:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -71,6 +82,12 @@ class ConversationWorker:
                     model=self._model,
                     now=current.isoformat(),
                 )
+                self._generations.set_memory_context(
+                    connection,
+                    job_id=job.id,
+                    memory_enabled=context.memory_enabled,
+                    selected_memory_count=context.selected_memory_count,
+                )
 
             started = monotonic()
             response = await self._ai_client.generate(context)
@@ -78,7 +95,11 @@ class ConversationWorker:
             fallback_used = False
             validation_error: str | None = None
             try:
-                result = validate_response(response.text)
+                result = validate_response(
+                    response.text,
+                    selected_fact_ids=context.selected_fact_ids,
+                    summary_requested=context.summary_requested,
+                )
                 reply = result.reply_text
             except ResponseValidationError as error:
                 repair_attempted = True
@@ -91,7 +112,12 @@ class ConversationWorker:
                     (response.output_tokens or 0) + (repaired.output_tokens or 0),
                 )
                 try:
-                    reply = validate_response(repaired.text).reply_text
+                    result = validate_response(
+                        repaired.text,
+                        selected_fact_ids=context.selected_fact_ids,
+                        summary_requested=context.summary_requested,
+                    )
+                    reply = result.reply_text
                 except ResponseValidationError:
                     fallback_used = True
                     reply = FALLBACK_REPLY
@@ -108,14 +134,74 @@ class ConversationWorker:
                     repair_attempted=repair_attempted,
                     fallback_used=fallback_used,
                     validation_error_type=validation_error,
+                    model_reported_used_memory_count=0
+                    if fallback_used
+                    else len(result.used_memory_ids),
                 )
-                self._outbox.enqueue(
+                generation_id = self._generations.generation_id(
+                    connection, job_id=job.id
+                )
+                if context.memory_enabled:
+                    self._generations.record_memory_context(
+                        connection,
+                        generation_id=generation_id,
+                        user_id=job.user_id,
+                        facts=context.selected_facts,
+                        loops=context.selected_loops,
+                        topics=context.selected_topics,
+                        now=completed_at,
+                    )
+                    if not fallback_used:
+                        self._generations.mark_used_memory(
+                            connection,
+                            generation_id=generation_id,
+                            used_fact_ids=result.used_memory_ids,
+                        )
+                outbox_id = self._outbox.enqueue(
                     connection,
                     user_id=job.user_id,
                     text=reply,
                     idempotency_key=f"ai-job:{job.id}",
                     now=completed_at,
                 )
+                summary = None if fallback_used else result.conversation_summary_delta
+                if summary is not None and (
+                    len(summary) > self._summary_max_characters
+                    or self._summary_privacy.reject_derived_text(summary) is not None
+                ):
+                    summary = None
+                batch_id = self._memory.create_batch(
+                    connection,
+                    user_id=job.user_id,
+                    ai_generation_id=generation_id,
+                    outbox_message_id=outbox_id,
+                    summary_text=summary,
+                    summary_range=context.summary_message_range if summary else None,
+                    now=completed_at,
+                )
+                if context.memory_enabled and not fallback_used:
+                    validated = self._memory_validator.validate(
+                        connection,
+                        user_id=job.user_id,
+                        buffer_id=buffer_id,
+                        candidates=result.memory_candidates,
+                    )
+                    for item in validated.accepted:
+                        self._memory.add_item(
+                            connection,
+                            batch_id=batch_id,
+                            candidate_type=item.candidate_type,
+                            fact_kind=item.fact_kind,
+                            value=item.value,
+                            normalized_value=item.normalized_value,
+                            source_message_id=item.source_message_id,
+                            source_quote=item.source_quote,
+                            confidence=item.confidence,
+                            importance=item.importance,
+                            target_id=item.target_id,
+                            due_at=item.due_at,
+                            now=completed_at,
+                        )
                 ScheduledJobRepository().finish(
                     connection, job_id=job.id, now=completed_at
                 )

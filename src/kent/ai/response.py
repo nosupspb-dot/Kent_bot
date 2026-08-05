@@ -2,18 +2,30 @@
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 MAX_REPLY_LENGTH = 2000
+MAX_SUMMARY_LENGTH = 800
+MAX_MEMORY_CANDIDATES = 5
 FALLBACK_REPLY = (
     "Не получилось нормально сформулировать ответ. Напиши ещё раз, пожалуйста."
 )
 ReplyLanguage = Literal["russian", "french", "mixed"]
-_FUTURE_ARRAYS = (
-    "used_memory_ids",
-    "memory_candidates",
-    "learning_observations",
-    "storyline_suggestions",
+CandidateType = Literal["fact", "shared_topic", "open_loop", "resolve_open_loop"]
+PrivacyLevel = Literal["ordinary", "sensitive", "forbidden"]
+ALLOWED_FACT_KINDS = frozenset(
+    {
+        "preferred_name",
+        "language_goal",
+        "relocation_plan",
+        "work",
+        "family",
+        "interest",
+        "preference",
+        "important_plan",
+        "communication_preference",
+    }
 )
 
 CORRECTION_SCHEMA: dict[str, Any] = {
@@ -26,6 +38,43 @@ CORRECTION_SCHEMA: dict[str, Any] = {
         "explanation_ru": {"type": "string", "minLength": 1},
     },
 }
+MEMORY_CANDIDATE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "candidate_type",
+        "fact_kind",
+        "value",
+        "source_quote",
+        "confidence",
+        "importance",
+        "privacy_level",
+        "target_id",
+        "due_at",
+    ],
+    "properties": {
+        "candidate_type": {
+            "type": "string",
+            "enum": ["fact", "shared_topic", "open_loop", "resolve_open_loop"],
+        },
+        "fact_kind": {
+            "anyOf": [
+                {"type": "null"},
+                {"type": "string", "enum": sorted(ALLOWED_FACT_KINDS)},
+            ]
+        },
+        "value": {"type": "string", "minLength": 1, "maxLength": 240},
+        "source_quote": {"type": "string", "minLength": 1, "maxLength": 200},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "importance": {"type": "number", "minimum": 0, "maximum": 1},
+        "privacy_level": {
+            "type": "string",
+            "enum": ["ordinary", "sensitive", "forbidden"],
+        },
+        "target_id": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "due_at": {"anyOf": [{"type": "null"}, {"type": "string"}]},
+    },
+}
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -33,7 +82,10 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "reply_text",
         "reply_language",
         "correction",
-        *_FUTURE_ARRAYS,
+        "used_memory_ids",
+        "memory_candidates",
+        "learning_observations",
+        "storyline_suggestions",
         "conversation_summary_delta",
         "safety_flags",
     ],
@@ -41,14 +93,31 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "reply_text": {"type": "string", "minLength": 1, "maxLength": MAX_REPLY_LENGTH},
         "reply_language": {"type": "string", "enum": ["russian", "french", "mixed"]},
         "correction": {"anyOf": [{"type": "null"}, CORRECTION_SCHEMA]},
-        **{name: {"type": "array", "maxItems": 0} for name in _FUTURE_ARRAYS},
-        "conversation_summary_delta": {"type": "null"},
+        "used_memory_ids": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "maxItems": 6,
+            "uniqueItems": True,
+        },
+        "memory_candidates": {
+            "type": "array",
+            "items": MEMORY_CANDIDATE_SCHEMA,
+            "maxItems": MAX_MEMORY_CANDIDATES,
+        },
+        "learning_observations": {"type": "array", "maxItems": 0},
+        "storyline_suggestions": {"type": "array", "maxItems": 0},
+        "conversation_summary_delta": {
+            "anyOf": [
+                {"type": "null"},
+                {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_LENGTH},
+            ]
+        },
         "safety_flags": {"type": "array", "items": {"type": "string"}},
     },
 }
 RESPONSE_FORMAT: dict[str, Any] = {
     "type": "json_schema",
-    "name": "kent_dialogue_response_v1",
+    "name": "kent_dialogue_response_v2",
     "strict": True,
     "schema": RESPONSE_SCHEMA,
 }
@@ -66,20 +135,99 @@ class Correction:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryCandidate:
+    candidate_type: CandidateType
+    fact_kind: str | None
+    value: str
+    source_quote: str
+    confidence: float
+    importance: float
+    privacy_level: PrivacyLevel
+    target_id: int | None
+    due_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class DialogueResult:
     reply_text: str
     reply_language: ReplyLanguage
     correction: Correction | None
+    used_memory_ids: tuple[int, ...]
+    memory_candidates: tuple[MemoryCandidate, ...]
+    conversation_summary_delta: str | None
     safety_flags: tuple[str, ...]
 
 
-def _nonempty(value: object, field: str) -> str:
+def _nonempty(value: object, field: str, max_len: int | None = None) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ResponseValidationError(f"invalid_{field}")
-    return value.strip()
+    result = value.strip()
+    if max_len is not None and len(result) > max_len:
+        raise ResponseValidationError(f"{field}_too_long")
+    return result
 
 
-def validate_response(raw: str) -> DialogueResult:
+def _validate_candidate(raw: object) -> MemoryCandidate:
+    expected = set(MEMORY_CANDIDATE_SCHEMA["required"])
+    if not isinstance(raw, dict) or set(raw) != expected:
+        raise ResponseValidationError("invalid_memory_candidate")
+    candidate_type = raw["candidate_type"]
+    if candidate_type not in ("fact", "shared_topic", "open_loop", "resolve_open_loop"):
+        raise ResponseValidationError("invalid_candidate_type")
+    fact_kind = raw["fact_kind"]
+    if candidate_type == "fact":
+        if fact_kind not in ALLOWED_FACT_KINDS:
+            raise ResponseValidationError("invalid_fact_kind")
+    elif fact_kind is not None:
+        raise ResponseValidationError("unexpected_fact_kind")
+    confidence = raw["confidence"]
+    importance = raw["importance"]
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, int | float)
+        or not 0 <= confidence <= 1
+    ):
+        raise ResponseValidationError("invalid_confidence")
+    if (
+        isinstance(importance, bool)
+        or not isinstance(importance, int | float)
+        or not 0 <= importance <= 1
+    ):
+        raise ResponseValidationError("invalid_importance")
+    target_id = raw["target_id"]
+    if target_id is not None and (
+        isinstance(target_id, bool) or not isinstance(target_id, int) or target_id <= 0
+    ):
+        raise ResponseValidationError("invalid_target_id")
+    due_at = raw["due_at"]
+    if due_at is not None:
+        due_at = _nonempty(due_at, "due_at", 80)
+        try:
+            datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ResponseValidationError("invalid_due_at") from exc
+    privacy = raw["privacy_level"]
+    if privacy not in ("ordinary", "sensitive", "forbidden"):
+        raise ResponseValidationError("invalid_privacy_level")
+    return MemoryCandidate(
+        candidate_type,
+        fact_kind,
+        _nonempty(raw["value"], "value", 240),
+        _nonempty(raw["source_quote"], "source_quote", 200),
+        float(confidence),
+        float(importance),
+        privacy,
+        target_id,
+        due_at,
+    )
+
+
+def validate_response(
+    raw: str,
+    *,
+    selected_fact_ids: set[int] | None = None,
+    summary_requested: bool = False,
+) -> DialogueResult:
     """Parse a response without retaining reasoning or unrecognised data."""
     try:
         value = json.loads(raw)
@@ -88,17 +236,35 @@ def validate_response(raw: str) -> DialogueResult:
     expected = set(RESPONSE_SCHEMA["required"])
     if not isinstance(value, dict) or set(value) != expected:
         raise ResponseValidationError("invalid_structure")
-    reply = _nonempty(value["reply_text"], "reply_text")
-    if len(reply) > MAX_REPLY_LENGTH:
-        raise ResponseValidationError("reply_too_long")
+    reply = _nonempty(value["reply_text"], "reply_text", MAX_REPLY_LENGTH)
     language = value["reply_language"]
     if language not in ("russian", "french", "mixed"):
         raise ResponseValidationError("invalid_reply_language")
-    for name in _FUTURE_ARRAYS:
+    for name in ("learning_observations", "storyline_suggestions"):
         if not isinstance(value[name], list) or value[name]:
             raise ResponseValidationError(f"nonempty_{name}")
-    if value["conversation_summary_delta"] is not None:
-        raise ResponseValidationError("unexpected_summary")
+    used = value["used_memory_ids"]
+    if (not isinstance(used, list)) or any(
+        isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in used
+    ):
+        raise ResponseValidationError("invalid_used_memory_ids")
+    if len(used) > 6 or len(set(used)) != len(used):
+        raise ResponseValidationError("invalid_used_memory_ids")
+    allowed = selected_fact_ids or set()
+    if any(item not in allowed for item in used):
+        raise ResponseValidationError("foreign_used_memory_id")
+    raw_candidates = value["memory_candidates"]
+    if (
+        not isinstance(raw_candidates, list)
+        or len(raw_candidates) > MAX_MEMORY_CANDIDATES
+    ):
+        raise ResponseValidationError("invalid_memory_candidates")
+    candidates = tuple(_validate_candidate(item) for item in raw_candidates)
+    summary = value["conversation_summary_delta"]
+    if summary is not None:
+        if not summary_requested:
+            raise ResponseValidationError("unexpected_summary")
+        summary = _nonempty(summary, "summary", MAX_SUMMARY_LENGTH)
     flags = value["safety_flags"]
     if not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags):
         raise ResponseValidationError("invalid_safety_flags")
@@ -119,14 +285,27 @@ def validate_response(raw: str) -> DialogueResult:
     lowered = reply.casefold()
     if any(
         marker in lowered
-        for marker in ("system prompt", "системный промпт", "system instructions")
+        for marker in (
+            "system prompt",
+            "системный промпт",
+            "system instructions",
+            '{"reply_text"',
+        )
     ):
         raise ResponseValidationError("prompt_disclosure")
-    return DialogueResult(reply, language, correction, tuple(flags))
+    import re
+
+    if re.search(r"\[[FTL]\d+\]", reply):
+        raise ResponseValidationError("memory_id_disclosure")
+    return DialogueResult(
+        reply, language, correction, tuple(used), candidates, summary, tuple(flags)
+    )
 
 
 __all__ = [
+    "ALLOWED_FACT_KINDS",
     "DialogueResult",
+    "MemoryCandidate",
     "FALLBACK_REPLY",
     "MAX_REPLY_LENGTH",
     "RESPONSE_FORMAT",

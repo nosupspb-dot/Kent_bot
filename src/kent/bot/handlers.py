@@ -13,6 +13,7 @@ from kent.bot.messages import (
     STATUS_MESSAGE,
     UNSUPPORTED_MESSAGE,
 )
+from kent.services import IncomingMessageService
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +26,50 @@ async def start_handler(message: Message) -> Message:
 async def help_handler(message: Message) -> Message:
     """Describe currently available commands."""
     return await message.answer(HELP_MESSAGE)
+
+
+async def memory_handler(
+    message: Message, incoming_service: IncomingMessageService
+) -> Message:
+    if message.from_user is None:
+        return await message.answer("Не вижу пользователя Telegram.")
+    text = message.text or ""
+    parts = text.split(maxsplit=2)
+    if len(parts) >= 3 and parts[1].casefold() == "why":
+        return await message.answer(
+            incoming_service.memory_why_text(message.from_user.id, parts[2])
+        )
+    return await message.answer(incoming_service.memory_text(message.from_user.id))
+
+
+async def forget_handler(
+    message: Message, incoming_service: IncomingMessageService
+) -> Message:
+    if message.from_user is None:
+        return await message.answer("Не вижу пользователя Telegram.")
+    arg = (message.text or "").split(maxsplit=1)
+    return await message.answer(
+        incoming_service.forget_text(
+            message.from_user.id, arg[1] if len(arg) > 1 else ""
+        )
+    )
+
+
+async def privacy_handler(
+    message: Message, incoming_service: IncomingMessageService
+) -> Message:
+    if message.from_user is None:
+        return await message.answer("Не вижу пользователя Telegram.")
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].casefold() == "on":
+        return await message.answer(
+            incoming_service.set_privacy_text(message.from_user.id, True)
+        )
+    if len(parts) == 2 and parts[1].casefold() == "off":
+        return await message.answer(
+            incoming_service.set_privacy_text(message.from_user.id, False)
+        )
+    return await message.answer(incoming_service.privacy_text(message.from_user.id))
 
 
 async def status_handler(
@@ -72,6 +117,9 @@ def create_router() -> Router:
     router.message.register(start_handler, Command("start"))
     router.message.register(help_handler, Command("help"))
     router.message.register(status_handler, Command("status"))
+    router.message.register(memory_handler, Command("memory"))
+    router.message.register(forget_handler, Command("forget"))
+    router.message.register(privacy_handler, Command("privacy"))
     router.message.register(text_handler, F.text & (F.text.strip() != ""))
     router.message.register(unsupported_handler)
     router.errors.register(error_handler)

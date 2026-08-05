@@ -6,6 +6,7 @@ import logging
 from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
     CANON_VERSION,
+    MEMORY_POLICY_VERSION,
     PERSONA_PROMPT_VERSION,
     RESPONSE_SCHEMA_VERSION,
 )
@@ -22,7 +23,9 @@ from kent.repositories import (
 from kent.resources.loader import load_prompts
 from kent.services import IncomingMessageService
 from kent.services.context_builder import ContextBuilder
-from kent.workers import ConversationWorker, OutboxWorker
+from kent.services.memory_candidate_validator import MemoryCandidateValidator
+from kent.services.memory_selector import MemorySelector
+from kent.workers import ConversationWorker, MemoryCommitWorker, OutboxWorker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,12 +38,29 @@ async def run_async(config: AppConfig) -> None:
     database.initialize()
     canon = load_canon()
     persona, policy = load_prompts()
+    memory_selector = MemorySelector(
+        fact_limit=config.memory_fact_limit,
+        loop_limit=config.memory_loop_limit,
+        topic_limit=config.memory_topic_limit,
+        summary_limit=config.memory_summary_limit,
+        char_limit=config.memory_context_char_limit,
+    )
+    memory_validator = MemoryCandidateValidator(
+        min_confidence=config.memory_min_confidence,
+        min_importance=config.memory_min_importance,
+        max_value_length=config.memory_max_value_length,
+        max_candidates=config.memory_max_candidates,
+    )
     context_builder = ContextBuilder(
         canon,
         persona,
         policy,
         max_messages=config.context_max_messages,
         max_characters=config.context_max_characters,
+        memory_selector=memory_selector,
+        summary_trigger_messages=config.summary_trigger_unsummarized_messages,
+        summary_trigger_characters=config.summary_trigger_unsummarized_characters,
+        summary_context_limit=config.summary_context_limit,
     )
     service = IncomingMessageService(
         database,
@@ -58,6 +78,7 @@ async def run_async(config: AppConfig) -> None:
             canon_version=CANON_VERSION,
             prompt_version=PERSONA_PROMPT_VERSION,
             schema_version=RESPONSE_SCHEMA_VERSION,
+            memory_policy_version=MEMORY_POLICY_VERSION,
         ),
     )
     ai_client: OpenAIClient | None = None
@@ -74,12 +95,19 @@ async def run_async(config: AppConfig) -> None:
                         ai_client,
                         config.openai_model,
                         context_builder=context_builder,
+                        memory_validator=memory_validator,
+                        summary_max_characters=config.summary_max_characters,
                     ).run(),
                     name="conversation-worker",
                 )
             )
         tasks.append(
             asyncio.create_task(OutboxWorker(database, bot).run(), name="outbox-worker")
+        )
+        tasks.append(
+            asyncio.create_task(
+                MemoryCommitWorker(database).run(), name="memory-commit-worker"
+            )
         )
         await run_polling(bot, dispatcher)
     finally:
