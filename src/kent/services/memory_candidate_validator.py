@@ -64,12 +64,17 @@ class MemoryPrivacyPolicy:
         re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", re.I),
         re.compile(r"\+?\d[\d\s().-]{7,}\d"),
         re.compile(
-            r"\b(?:api[_-]?key|token|password|пароль|secret|sk-[A-Za-z0-9])\b", re.I
+            r"\b(?:api[_-]?key|token|password|пароль|secret|credential|credentials|ключ|токен|sk-[A-Za-z0-9])\b",
+            re.I,
+        ),
+        re.compile(
+            r"\b(?:passport|паспорт|snils|снилс|inn|инн|ssn|iban|swift)\b", re.I
         ),
         re.compile(r"\b\d{2,3}\.\d{3,},\s*\d{2,3}\.\d{3,}\b"),
     )
     _sensitive_words = re.compile(
-        r"\b(диагноз|лекарств|религи|политич|судим|долг|ипотек|интим)\b", re.I
+        r"\b(диагноз|болезн|лекарств|медицин|religion|religious|религи|politic|политич|судим|судеб|criminal|court|долг|доход|зарплат|ипотек|financial|debt|income|интим|intimate)\b",
+        re.I,
     )
 
     def __init__(self, max_value_length: int) -> None:
@@ -131,11 +136,20 @@ class MemoryCandidateValidator:
             """SELECT m.id, m.text FROM conversation_buffer_messages cbm JOIN messages m ON m.id=cbm.message_id WHERE cbm.buffer_id=? AND m.user_id=? AND m.direction='inbound' ORDER BY m.id""",
             (buffer_id, user_id),
         ).fetchall()
-        buffer_text = "\n".join(str(r[1]) for r in current if r[1] is not None)
+        message_texts = tuple(
+            (int(r[0]), str(r[1])) for r in current if r[1] is not None
+        )
+        buffer_text = "\n".join(text for _, text in message_texts)
         accepted: list[SafeMemoryCandidate] = []
         rejected: list[RejectionReason] = []
         for candidate in candidates[: self._max_candidates]:
-            reason = self._validate_one(connection, user_id, candidate, buffer_text)
+            source_message_id = next(
+                (mid for mid, text in message_texts if candidate.source_quote in text),
+                None,
+            )
+            reason = self._validate_one(
+                connection, user_id, candidate, buffer_text, source_message_id
+            )
             if reason is not None:
                 rejected.append(reason)
                 continue
@@ -165,6 +179,7 @@ class MemoryCandidateValidator:
         user_id: int,
         candidate: MemoryCandidate,
         buffer_text: str,
+        source_message_id: int | None,
     ) -> RejectionReason | None:
         if candidate.candidate_type not in CANDIDATE_TYPES:
             return RejectionReason.INVALID_KIND
@@ -179,6 +194,8 @@ class MemoryCandidateValidator:
             return RejectionReason.LOW_CONFIDENCE
         if candidate.importance < self._min_importance:
             return RejectionReason.LOW_IMPORTANCE
+        if candidate.due_at is not None and candidate.candidate_type != "open_loop":
+            return RejectionReason.INVALID_DUE_AT
         if candidate.due_at is not None:
             try:
                 datetime.fromisoformat(candidate.due_at.replace("Z", "+00:00"))
@@ -187,6 +204,8 @@ class MemoryCandidateValidator:
         privacy_reason = self._privacy.reject_reason(candidate, buffer_text)
         if privacy_reason is not None:
             return privacy_reason
+        if source_message_id is None:
+            return RejectionReason.INVALID_SOURCE_QUOTE
         if candidate.candidate_type == "resolve_open_loop":
             if candidate.target_id is None:
                 return RejectionReason.INVALID_TARGET
@@ -197,9 +216,21 @@ class MemoryCandidateValidator:
             if row is None:
                 return RejectionReason.INVALID_TARGET
             return None if int(row[0]) == user_id else RejectionReason.FOREIGN_TARGET
+        if (
+            candidate.candidate_type in {"shared_topic", "open_loop"}
+            and candidate.target_id is not None
+        ):
+            return RejectionReason.INVALID_TARGET
         if candidate.candidate_type != "fact":
             return None
         normalized = normalize_memory_value(candidate.value)
+        if not normalized:
+            return RejectionReason.INVALID_KIND
+        if (
+            candidate.target_id is not None
+            and candidate.fact_kind not in SINGLE_FACT_KINDS
+        ):
+            return RejectionReason.INVALID_TARGET
         dup = connection.execute(
             "SELECT id FROM user_facts WHERE user_id=? AND kind=? AND normalized_value=? AND status='active'",
             (user_id, candidate.fact_kind, normalized),

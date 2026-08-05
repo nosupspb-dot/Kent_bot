@@ -38,6 +38,8 @@ class ConversationWorker:
         model: str,
         *,
         context_builder: ContextBuilder,
+        memory_validator: MemoryCandidateValidator | None = None,
+        summary_max_characters: int = 800,
         poll_interval: float = 0.5,
     ) -> None:
         self._database = database
@@ -49,7 +51,8 @@ class ConversationWorker:
         self._generations = AIGenerationRepository()
         self._outbox = OutboxRepository()
         self._memory = MemoryRepository()
-        self._memory_validator = MemoryCandidateValidator()
+        self._memory_validator = memory_validator or MemoryCandidateValidator()
+        self._summary_max_characters = summary_max_characters
 
     async def process_once(self, now: datetime | None = None) -> bool:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -134,6 +137,22 @@ class ConversationWorker:
                 generation_id = self._generations.generation_id(
                     connection, job_id=job.id
                 )
+                if context.memory_enabled:
+                    self._generations.record_memory_context(
+                        connection,
+                        generation_id=generation_id,
+                        user_id=job.user_id,
+                        facts=context.selected_facts,
+                        loops=context.selected_loops,
+                        topics=context.selected_topics,
+                        now=completed_at,
+                    )
+                    if not fallback_used:
+                        self._generations.mark_used_memory(
+                            connection,
+                            generation_id=generation_id,
+                            used_fact_ids=result.used_memory_ids,
+                        )
                 outbox_id = self._outbox.enqueue(
                     connection,
                     user_id=job.user_id,
@@ -142,7 +161,7 @@ class ConversationWorker:
                     now=completed_at,
                 )
                 summary = None if fallback_used else result.conversation_summary_delta
-                if summary is not None and len(summary) > 800:
+                if summary is not None and len(summary) > self._summary_max_characters:
                     summary = None
                 batch_id = self._memory.create_batch(
                     connection,

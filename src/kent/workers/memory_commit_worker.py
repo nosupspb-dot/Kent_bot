@@ -21,7 +21,7 @@ class MemoryCommitWorker:
         now = datetime.now(UTC).isoformat()
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            batches = self._memory.pending_batches(connection, limit=1)
+            batches = self._memory.actionable_batches(connection, limit=1)
             if not batches:
                 return False
             batch = batches[0]
@@ -36,7 +36,7 @@ class MemoryCommitWorker:
                 )
                 return True
             if str(row[0]) != "sent":
-                return False
+                return True
             if not self._memory.enabled(connection, batch.user_id, now):
                 connection.execute(
                     "UPDATE memory_batches SET status='discarded', discarded_at=? WHERE id=? AND status='pending'",
@@ -82,7 +82,9 @@ class MemoryCommitWorker:
                 )
             elif ctype == "open_loop":
                 connection.execute(
-                    "INSERT INTO open_loops(user_id, value, normalized_value, status, importance, source_message_id, due_at, first_seen_at, last_mentioned_at, created_at, updated_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+                    """INSERT INTO open_loops(user_id, value, normalized_value, status, importance, source_message_id, due_at, first_seen_at, last_mentioned_at, created_at, updated_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, normalized_value) WHERE status='open'
+                    DO UPDATE SET importance=max(importance, excluded.importance), last_mentioned_at=excluded.last_mentioned_at, updated_at=excluded.updated_at""",
                     (user_id, value, norm, imp, msg_id, due_at, now, now, now, now),
                 )
             elif ctype == "resolve_open_loop" and target_id is not None:

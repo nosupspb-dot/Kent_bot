@@ -108,11 +108,15 @@ class MemoryRepository:
             ),
         )
 
-    def pending_batches(
+    def actionable_batches(
         self, connection: sqlite3.Connection, limit: int = 10
     ) -> list[MemoryBatch]:
         rows = connection.execute(
-            "SELECT id, user_id, ai_generation_id, outbox_message_id, status FROM memory_batches WHERE status='pending' ORDER BY created_at, id LIMIT ?",
+            """SELECT mb.id, mb.user_id, mb.ai_generation_id, mb.outbox_message_id, mb.status
+            FROM memory_batches mb LEFT JOIN outbox_messages ob
+              ON ob.id = mb.outbox_message_id
+            WHERE mb.status='pending' AND (ob.id IS NULL OR ob.status IN ('sent', 'failed'))
+            ORDER BY mb.created_at, mb.id LIMIT ?""",
             (limit,),
         ).fetchall()
         return [

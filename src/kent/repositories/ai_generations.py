@@ -68,6 +68,71 @@ class AIGenerationRepository:
             (int(memory_enabled), selected_memory_count, job_id),
         )
 
+    def record_memory_context(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        generation_id: int,
+        user_id: int,
+        facts: tuple[tuple[int, str, str], ...],
+        loops: tuple[tuple[int, str, str], ...],
+        topics: tuple[tuple[int, str, str], ...],
+        now: str,
+    ) -> None:
+        rank = 1
+        for fact_id, _value, reason in facts:
+            connection.execute(
+                """INSERT INTO generation_memory_context(
+                    ai_generation_id, user_fact_id, selection_reason, rank, created_at
+                ) SELECT ?, id, ?, ?, ? FROM user_facts
+                WHERE id=? AND user_id=? AND status='active'
+                ON CONFLICT(ai_generation_id, user_fact_id) WHERE user_fact_id IS NOT NULL
+                DO UPDATE SET selection_reason=excluded.selection_reason, rank=excluded.rank""",
+                (generation_id, reason, rank, now, fact_id, user_id),
+            )
+            rank += 1
+        for loop_id, _value, reason in loops:
+            connection.execute(
+                """INSERT INTO generation_memory_context(
+                    ai_generation_id, open_loop_id, selection_reason, rank, created_at
+                ) SELECT ?, id, ?, ?, ? FROM open_loops
+                WHERE id=? AND user_id=? AND status='open'
+                ON CONFLICT(ai_generation_id, open_loop_id) WHERE open_loop_id IS NOT NULL
+                DO UPDATE SET selection_reason=excluded.selection_reason, rank=excluded.rank""",
+                (generation_id, reason, rank, now, loop_id, user_id),
+            )
+            rank += 1
+        for topic_id, _value, reason in topics:
+            connection.execute(
+                """INSERT INTO generation_memory_context(
+                    ai_generation_id, relationship_topic_id, selection_reason, rank, created_at
+                ) SELECT ?, id, ?, ?, ? FROM relationship_topics
+                WHERE id=? AND user_id=? AND status='active'
+                ON CONFLICT(ai_generation_id, relationship_topic_id)
+                WHERE relationship_topic_id IS NOT NULL
+                DO UPDATE SET selection_reason=excluded.selection_reason, rank=excluded.rank""",
+                (generation_id, reason, rank, now, topic_id, user_id),
+            )
+            rank += 1
+
+    def mark_used_memory(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        generation_id: int,
+        used_fact_ids: tuple[int, ...],
+    ) -> None:
+        connection.execute(
+            "UPDATE generation_memory_context SET model_reported_used=0 WHERE ai_generation_id=?",
+            (generation_id,),
+        )
+        for fact_id in used_fact_ids:
+            connection.execute(
+                """UPDATE generation_memory_context SET model_reported_used=1
+                WHERE ai_generation_id=? AND user_fact_id=?""",
+                (generation_id, fact_id),
+            )
+
     def complete(
         self,
         connection: sqlite3.Connection,

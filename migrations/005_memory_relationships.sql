@@ -108,6 +108,7 @@ CREATE TABLE open_loops (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX idx_open_loops_user_status ON open_loops(user_id, status);
+CREATE UNIQUE INDEX idx_open_loops_open_unique ON open_loops(user_id, normalized_value) WHERE status = 'open';
 
 CREATE TABLE memory_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,3 +154,12 @@ CREATE TABLE generation_memory_context (
     CHECK((user_fact_id IS NOT NULL) + (open_loop_id IS NOT NULL) + (relationship_topic_id IS NOT NULL) = 1)
 );
 CREATE INDEX idx_generation_memory_context_generation ON generation_memory_context(ai_generation_id);
+CREATE UNIQUE INDEX idx_generation_memory_context_fact_unique
+    ON generation_memory_context(ai_generation_id, user_fact_id)
+    WHERE user_fact_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_generation_memory_context_loop_unique
+    ON generation_memory_context(ai_generation_id, open_loop_id)
+    WHERE open_loop_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_generation_memory_context_topic_unique
+    ON generation_memory_context(ai_generation_id, relationship_topic_id)
+    WHERE relationship_topic_id IS NOT NULL;
