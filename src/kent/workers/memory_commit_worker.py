@@ -30,28 +30,34 @@ class MemoryCommitWorker:
                 (batch.outbox_message_id,),
             ).fetchone()
             if row is None or str(row[0]) == "failed":
-                connection.execute(
-                    "UPDATE memory_batches SET status='discarded', discarded_at=? WHERE id=? AND status='pending'",
-                    (now, batch.id),
-                )
+                self._discard(connection, batch.id, now)
                 return True
             if str(row[0]) != "sent":
                 return True
             if not self._memory.enabled(connection, batch.user_id, now):
-                connection.execute(
-                    "UPDATE memory_batches SET status='discarded', discarded_at=? WHERE id=? AND status='pending'",
-                    (now, batch.id),
-                )
+                self._discard(connection, batch.id, now)
                 return True
             self._commit(connection, batch.id, batch.user_id, now)
             self._relationships.update_after_sent(
                 connection, user_id=batch.user_id, activity_date=now[:10], now=now
             )
             connection.execute(
-                "UPDATE memory_batches SET status='committed', committed_at=? WHERE id=? AND status='pending'",
+                "UPDATE memory_batches SET status='committed', summary_text=NULL, summary_start_message_id=NULL, summary_end_message_id=NULL, committed_at=? WHERE id=? AND status='pending'",
                 (now, batch.id),
             )
+            connection.execute(
+                "DELETE FROM memory_batch_items WHERE batch_id=?", (batch.id,)
+            )
             return True
+
+    def _discard(self, connection: sqlite3.Connection, batch_id: int, now: str) -> None:
+        connection.execute(
+            "DELETE FROM memory_batch_items WHERE batch_id=?", (batch_id,)
+        )
+        connection.execute(
+            "UPDATE memory_batches SET status='discarded', summary_text=NULL, summary_start_message_id=NULL, summary_end_message_id=NULL, discarded_at=? WHERE id=? AND status='pending'",
+            (now, batch_id),
+        )
 
     def _commit(
         self, connection: sqlite3.Connection, batch_id: int, user_id: int, now: str

@@ -64,6 +64,14 @@ class MemoryPrivacyPolicy:
         re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b", re.I),
         re.compile(r"\+?\d[\d\s().-]{7,}\d"),
         re.compile(
+            r"\b(?:address|адрес).{0,80}\d+|\b(?:улица|проспект|street|avenue|road|boulevard).{0,80}\d+|\b\d+\s+(?:downing street|street|avenue|road|boulevard)\b",
+            re.I,
+        ),
+        re.compile(
+            r"\b(?:паспорт|passport|снилс|snils|инн|inn|ssn).{0,30}[A-ZА-Я0-9 -]{4,}\b",
+            re.I,
+        ),
+        re.compile(
             r"\b(?:api[_-]?key|token|password|пароль|secret|credential|credentials|ключ|токен|sk-[A-Za-z0-9])\b",
             re.I,
         ),
@@ -73,7 +81,7 @@ class MemoryPrivacyPolicy:
         re.compile(r"\b\d{2,3}\.\d{3,},\s*\d{2,3}\.\d{3,}\b"),
     )
     _sensitive_words = re.compile(
-        r"\b(диагноз|болезн|лекарств|медицин|religion|religious|религи|politic|политич|судим|судеб|criminal|court|долг|доход|зарплат|ипотек|financial|debt|income|интим|intimate)\b",
+        r"(мигрень|астма|аллерги|диагноз|болезн|симптом|лекарств|препарат|врач|операци|медицин|суматриптан|migraine|asthma|allergy|diagnosis|disease|medication|prescription|surgery|religion|religious|религи|politic|политич|судим|судеб|criminal|court|долг|доход|зарплат|ипотек|financial|debt|income|интим|intimate)",
         re.I,
     )
 
@@ -99,6 +107,16 @@ class MemoryPrivacyPolicy:
             return RejectionReason.SENSITIVE
         if candidate.source_quote not in user_buffer:
             return RejectionReason.INVALID_SOURCE_QUOTE
+        return None
+
+    def reject_derived_text(self, text: str) -> RejectionReason | None:
+        if len(text) > self._max_value_length * 8:
+            return RejectionReason.FORBIDDEN
+        haystack = text
+        if any(pattern.search(haystack) for pattern in self._forbidden_patterns):
+            return RejectionReason.FORBIDDEN
+        if self._sensitive_words.search(haystack):
+            return RejectionReason.SENSITIVE
         return None
 
 
@@ -226,11 +244,21 @@ class MemoryCandidateValidator:
         normalized = normalize_memory_value(candidate.value)
         if not normalized:
             return RejectionReason.INVALID_KIND
-        if (
-            candidate.target_id is not None
-            and candidate.fact_kind not in SINGLE_FACT_KINDS
-        ):
-            return RejectionReason.INVALID_TARGET
+        if candidate.target_id is not None:
+            if candidate.fact_kind not in SINGLE_FACT_KINDS:
+                return RejectionReason.INVALID_TARGET
+            target = connection.execute(
+                "SELECT user_id, kind, status FROM user_facts WHERE id=?",
+                (candidate.target_id,),
+            ).fetchone()
+            if target is None:
+                return RejectionReason.INVALID_TARGET
+            if int(target[0]) != user_id:
+                return RejectionReason.FOREIGN_TARGET
+            if str(target[2]) != "active" or str(target[1]) != candidate.fact_kind:
+                return RejectionReason.INVALID_TARGET
+            if candidate.confidence < self._supersede_min_confidence:
+                return RejectionReason.LOW_CONFIDENCE
         dup = connection.execute(
             "SELECT id FROM user_facts WHERE user_id=? AND kind=? AND normalized_value=? AND status='active'",
             (user_id, candidate.fact_kind, normalized),

@@ -17,7 +17,10 @@ from kent.repositories import (
 )
 from kent.services import ScheduledJobService
 from kent.services.context_builder import ContextBuilder
-from kent.services.memory_candidate_validator import MemoryCandidateValidator
+from kent.services.memory_candidate_validator import (
+    MemoryCandidateValidator,
+    MemoryPrivacyPolicy,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,6 +56,7 @@ class ConversationWorker:
         self._memory = MemoryRepository()
         self._memory_validator = memory_validator or MemoryCandidateValidator()
         self._summary_max_characters = summary_max_characters
+        self._summary_privacy = MemoryPrivacyPolicy(summary_max_characters)
 
     async def process_once(self, now: datetime | None = None) -> bool:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -161,7 +165,10 @@ class ConversationWorker:
                     now=completed_at,
                 )
                 summary = None if fallback_used else result.conversation_summary_delta
-                if summary is not None and len(summary) > self._summary_max_characters:
+                if summary is not None and (
+                    len(summary) > self._summary_max_characters
+                    or self._summary_privacy.reject_derived_text(summary) is not None
+                ):
                     summary = None
                 batch_id = self._memory.create_batch(
                     connection,

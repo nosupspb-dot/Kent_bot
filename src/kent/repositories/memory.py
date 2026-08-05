@@ -127,12 +127,28 @@ class MemoryRepository:
     def forget_all(
         self, connection: sqlite3.Connection, user_id: int, now: str
     ) -> None:
+        fact_ids = [
+            int(r[0])
+            for r in connection.execute(
+                "SELECT id FROM user_facts WHERE user_id=?", (user_id,)
+            )
+        ]
+        if fact_ids:
+            placeholders = ",".join("?" for _ in fact_ids)
+            connection.execute(
+                f"DELETE FROM user_fact_evidence WHERE user_fact_id IN ({placeholders})",
+                tuple(fact_ids),
+            )
+            connection.execute(
+                f"DELETE FROM generation_memory_context WHERE user_fact_id IN ({placeholders})",
+                tuple(fact_ids),
+            )
         connection.execute(
             "UPDATE user_facts SET status='deleted', updated_at=? WHERE user_id=?",
             (now, user_id),
         )
         connection.execute(
-            "UPDATE dialogue_summaries SET status='deleted', updated_at=? WHERE user_id=?",
+            "UPDATE dialogue_summaries SET status='deleted', summary_text='', updated_at=? WHERE user_id=?",
             (now, user_id),
         )
         connection.execute(
@@ -143,13 +159,28 @@ class MemoryRepository:
             "UPDATE open_loops SET status='deleted', updated_at=? WHERE user_id=?",
             (now, user_id),
         )
+        batch_ids = [
+            int(r[0])
+            for r in connection.execute(
+                "SELECT id FROM memory_batches WHERE user_id=?", (user_id,)
+            )
+        ]
+        if batch_ids:
+            placeholders = ",".join("?" for _ in batch_ids)
+            connection.execute(
+                f"DELETE FROM memory_batch_items WHERE batch_id IN ({placeholders})",
+                tuple(batch_ids),
+            )
         connection.execute(
-            "UPDATE memory_batches SET status='discarded', discarded_at=? WHERE user_id=? AND status='pending'",
+            "UPDATE memory_batches SET status=CASE WHEN status='pending' THEN 'discarded' ELSE status END, summary_text=NULL, summary_start_message_id=NULL, summary_end_message_id=NULL, discarded_at=CASE WHEN status='pending' THEN ? ELSE discarded_at END WHERE user_id=?",
             (now, user_id),
         )
         connection.execute(
             "DELETE FROM generation_memory_context WHERE ai_generation_id IN (SELECT id FROM ai_generations WHERE scheduled_job_id IN (SELECT id FROM scheduled_jobs WHERE user_id=?))",
             (user_id,),
+        )
+        connection.execute(
+            "DELETE FROM relationship_activity_days WHERE user_id=?", (user_id,)
         )
         connection.execute(
             """INSERT INTO relationship_states(user_id, stage, score, active_days, successful_conversations, meaningful_memory_count, created_at, updated_at)
@@ -175,4 +206,11 @@ class MemoryRepository:
             f"UPDATE {table} SET {col}, updated_at=? WHERE id=? AND user_id=?",
             (now, item_id, user_id),
         )
+        if cur.rowcount > 0 and prefix == "F":
+            connection.execute(
+                "DELETE FROM user_fact_evidence WHERE user_fact_id=?", (item_id,)
+            )
+            connection.execute(
+                "DELETE FROM generation_memory_context WHERE user_fact_id=?", (item_id,)
+            )
         return cur.rowcount > 0

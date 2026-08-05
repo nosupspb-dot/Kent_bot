@@ -12,6 +12,7 @@ class SelectedMemory:
     loops: tuple[tuple[int, str, str], ...]
     topics: tuple[tuple[int, str, str], ...]
     summaries: tuple[str, ...]
+    char_limit: int = 1800
 
     @property
     def fact_ids(self) -> set[int]:
@@ -19,7 +20,9 @@ class SelectedMemory:
 
     @property
     def count(self) -> int:
-        return len(self.facts) + len(self.loops) + len(self.topics)
+        return (
+            len(self.facts) + len(self.loops) + len(self.topics) + len(self.summaries)
+        )
 
 
 def _tokens(text: str) -> set[str]:
@@ -90,35 +93,45 @@ class MemorySelector:
                     )
                 )
         topics.sort(key=lambda x: (-x[0], -x[1]))
-        summaries = [
-            str(r[0])
-            for r in connection.execute(
-                "SELECT summary_text FROM dialogue_summaries WHERE user_id=? AND status='active' ORDER BY end_message_id DESC LIMIT ?",
-                (user_id, self._summary_limit),
-            )
-        ]
+        selected_summaries: list[str] = []
+        chars = 0
+        for r in connection.execute(
+            "SELECT summary_text FROM dialogue_summaries WHERE user_id=? AND status='active' ORDER BY end_message_id DESC LIMIT ?",
+            (user_id, self._summary_limit),
+        ):
+            text = str(r[0])
+            if chars + len(text) > self._char_limit:
+                continue
+            selected_summaries.append(text)
+            chars += len(text)
         selected_facts: list[tuple[int, str, str]] = []
+        selected_loops: list[tuple[int, str, str]] = []
         selected_topics: list[tuple[int, str, str]] = []
-        chars = sum(len(s) for s in summaries)
         for _, fid, value, reason, _ in facts:
-            if (
-                len(selected_facts) >= self._fact_limit
-                or chars + len(value) > self._char_limit
-            ):
+            if len(selected_facts) >= self._fact_limit:
                 break
+            if chars + len(value) > self._char_limit:
+                continue
             selected_facts.append((fid, value, reason))
             chars += len(value)
-        for _, tid, topic, reason in topics:
-            if (
-                len(selected_topics) >= self._topic_limit
-                or chars + len(topic) > self._char_limit
-            ):
+        for lid, value, reason in loops:
+            if len(selected_loops) >= self._loop_limit:
                 break
+            if chars + len(value) > self._char_limit:
+                continue
+            selected_loops.append((lid, value, reason))
+            chars += len(value)
+        for _, tid, topic, reason in topics:
+            if len(selected_topics) >= self._topic_limit:
+                break
+            if chars + len(topic) > self._char_limit:
+                continue
             selected_topics.append((tid, topic, reason))
             chars += len(topic)
         return SelectedMemory(
             tuple(selected_facts),
-            tuple(loops),
+            tuple(selected_loops),
             tuple(selected_topics),
-            tuple(summaries),
+            tuple(selected_summaries),
+            self._char_limit,
         )

@@ -293,6 +293,10 @@ def validate_response(
         )
     ):
         raise ResponseValidationError("prompt_disclosure")
+    import re
+
+    if re.search(r"\[[FTL]\d+\]", reply):
+        raise ResponseValidationError("memory_id_disclosure")
     return DialogueResult(
         reply, language, correction, tuple(used), candidates, summary, tuple(flags)
     )
