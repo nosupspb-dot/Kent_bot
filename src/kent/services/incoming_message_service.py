@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Transactional persistence around Telegram update handling."""
 
 import sqlite3
@@ -8,6 +9,7 @@ from aiogram.types import Message, Update
 from kent.db import Database
 from kent.repositories import (
     ConversationBufferRepository,
+    MemoryRepository,
     MessageRepository,
     TelegramUpdateRepository,
     UserRepository,
@@ -30,6 +32,7 @@ class IncomingMessageService:
         self._updates = updates
         self._messages = messages
         self._buffers = buffers
+        self._memory = MemoryRepository()
 
     def register(self, update: Update) -> bool:
         """Persist an update and inbound text; return false for a duplicate id."""
@@ -83,6 +86,147 @@ class IncomingMessageService:
                             now=current.isoformat(),
                         )
         return True
+
+    def memory_text(self, telegram_user_id: int) -> str:
+        now = datetime.now(UTC).isoformat()
+        with self._database.connect() as connection:
+            user_id = self._internal_user_id(connection, telegram_user_id)
+            if user_id is None:
+                return "Память пока пуста."
+            enabled = self._memory.enabled(connection, user_id, now)
+            facts = connection.execute(
+                "SELECT id, kind, value, updated_at FROM user_facts WHERE user_id=? AND status='active' ORDER BY kind, id",
+                (user_id,),
+            ).fetchall()
+            topics = connection.execute(
+                "SELECT id, topic, updated_at FROM relationship_topics WHERE user_id=? AND status='active' ORDER BY id",
+                (user_id,),
+            ).fetchall()
+            loops = connection.execute(
+                "SELECT id, value, updated_at FROM open_loops WHERE user_id=? AND status='open' ORDER BY id",
+                (user_id,),
+            ).fetchall()
+            rel = connection.execute(
+                "SELECT stage, updated_at FROM relationship_states WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+        lines = [
+            f"Память: {'включена' if enabled else 'выключена'}.",
+            f"Отношения: {str(rel[0]) if rel else 'new'}.",
+        ]
+        if not facts and not topics and not loops:
+            lines.append("Сохранённой производной памяти пока нет.")
+        for fid, kind, value, _ in facts:
+            lines.append(f"F{fid}: {kind} — {value}")
+        for tid, topic, _ in topics:
+            lines.append(f"T{tid}: тема — {topic}")
+        for lid, value, _ in loops:
+            lines.append(f"L{lid}: незавершено — {value}")
+        if rel and rel[1]:
+            lines.append(f"Последнее обновление: {rel[1]}")
+        return "\n".join(lines)
+
+    def memory_why_text(self, telegram_user_id: int, code: str) -> str:
+        parsed = self._parse_code(code)
+        if parsed is None or parsed[0] != "F":
+            return "Пока объяснение доступно для фактов вида F12."
+        with self._database.connect() as connection:
+            user_id = self._internal_user_id(connection, telegram_user_id)
+            if user_id is None:
+                return "Не нашёл такой факт в твоей памяти."
+            row = connection.execute(
+                "SELECT kind, value, created_at, last_confirmed_at FROM user_facts WHERE id=? AND user_id=? AND status='active'",
+                (parsed[1], user_id),
+            ).fetchone()
+            if row is None:
+                return "Не нашёл такой факт в твоей памяти."
+            ev = connection.execute(
+                "SELECT source_quote FROM user_fact_evidence WHERE user_fact_id=? ORDER BY id DESC LIMIT 1",
+                (parsed[1],),
+            ).fetchone()
+            why = connection.execute(
+                "SELECT selection_reason FROM generation_memory_context WHERE user_fact_id=? ORDER BY created_at DESC LIMIT 1",
+                (parsed[1],),
+            ).fetchone()
+        lines = [
+            f"F{parsed[1]}: {row[0]}",
+            f"Значение: {row[1]}",
+            f"Сохранено: {row[2]}",
+            f"Последнее подтверждение: {row[3]}",
+        ]
+        if ev:
+            lines.append(f"Источник: “{ev[0]}”")
+        if why:
+            lines.append(f"Последняя причина включения: {why[0]}")
+        return "\n".join(lines)
+
+    def forget_text(self, telegram_user_id: int, arg: str) -> str:
+        now = datetime.now(UTC).isoformat()
+        with self._database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            user_id = self._internal_user_id(connection, telegram_user_id)
+            if user_id is None:
+                return "У меня нет производной памяти для удаления."
+            if arg.strip().casefold() == "all":
+                self._memory.forget_all(connection, user_id, now)
+                return "Удалил производную память Кента о тебе. Техническая история messages в этом этапе не удаляется."
+            parsed = self._parse_code(arg.strip())
+            if parsed is None:
+                return "Укажи элемент вроде /forget F12, /forget T7, /forget L4 или /forget all."
+            deleted = self._memory.forget_one(
+                connection, user_id, parsed[0], parsed[1], now
+            )
+            return (
+                "Удалил этот элемент памяти."
+                if deleted
+                else "Не нашёл такой элемент в твоей памяти."
+            )
+
+    def privacy_text(self, telegram_user_id: int) -> str:
+        now = datetime.now(UTC).isoformat()
+        with self._database.connect() as connection:
+            user_id = self._internal_user_id(connection, telegram_user_id)
+            enabled = (
+                False
+                if user_id is None
+                else self._memory.enabled(connection, user_id, now)
+            )
+        return (
+            f"Память сейчас: {'включена' if enabled else 'выключена'}.\n"
+            "Кент может сохранять обычные важные сведения: имя, цели французского, планы переезда, работу, семью, интересы, предпочтения, важные планы и стиль общения.\n"
+            "Автоматически не сохраняются секреты, контакты, адреса, документы, медицинские, интимные, религиозные, политические, юридические и финансовые данные.\n"
+            "Команды: /memory, /memory why F12, /forget F12, /forget all, /privacy on, /privacy off."
+        )
+
+    def set_privacy_text(self, telegram_user_id: int, enabled: bool) -> str:
+        now = datetime.now(UTC).isoformat()
+        with self._database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            user_id = self._internal_user_id(connection, telegram_user_id)
+            if user_id is None:
+                return "Сначала напиши /start, чтобы я знал, к какому пользователю привязать настройки."
+            self._memory.set_enabled(connection, user_id, enabled, now)
+        return (
+            "Память включена."
+            if enabled
+            else "Память выключена: новые факты не сохраняются и существующая память не передаётся модели. Старые данные остаются до /forget all."
+        )
+
+    @staticmethod
+    def _parse_code(code: str) -> tuple[str, int] | None:
+        code = code.strip().upper()
+        if len(code) < 2 or code[0] not in "FTL" or not code[1:].isdigit():
+            return None
+        return code[0], int(code[1:])
+
+    @staticmethod
+    def _internal_user_id(
+        connection: sqlite3.Connection, telegram_user_id: int
+    ) -> int | None:
+        row = connection.execute(
+            "SELECT id FROM users WHERE telegram_user_id=?", (telegram_user_id,)
+        ).fetchone()
+        return None if row is None else int(row[0])
 
     def complete(self, update: Update, response: Message | None) -> None:
         """Persist an optional outbound response and mark handling successful."""

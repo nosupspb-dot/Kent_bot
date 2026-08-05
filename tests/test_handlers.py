@@ -57,7 +57,7 @@ def test_message_handlers_send_fixed_safe_reply(
 def test_router_registers_all_handlers() -> None:
     router = create_router()
 
-    assert len(router.message.handlers) == 5
+    assert len(router.message.handlers) == 8
     assert len(router.errors.handlers) == 1
 
 

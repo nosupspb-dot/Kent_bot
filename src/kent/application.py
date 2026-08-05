@@ -6,6 +6,7 @@ import logging
 from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
     CANON_VERSION,
+    MEMORY_POLICY_VERSION,
     PERSONA_PROMPT_VERSION,
     RESPONSE_SCHEMA_VERSION,
 )
@@ -22,7 +23,7 @@ from kent.repositories import (
 from kent.resources.loader import load_prompts
 from kent.services import IncomingMessageService
 from kent.services.context_builder import ContextBuilder
-from kent.workers import ConversationWorker, OutboxWorker
+from kent.workers import ConversationWorker, MemoryCommitWorker, OutboxWorker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ async def run_async(config: AppConfig) -> None:
         policy,
         max_messages=config.context_max_messages,
         max_characters=config.context_max_characters,
+        summary_trigger_messages=config.summary_trigger_unsummarized_messages,
+        summary_trigger_characters=config.summary_trigger_unsummarized_characters,
     )
     service = IncomingMessageService(
         database,
@@ -58,6 +61,7 @@ async def run_async(config: AppConfig) -> None:
             canon_version=CANON_VERSION,
             prompt_version=PERSONA_PROMPT_VERSION,
             schema_version=RESPONSE_SCHEMA_VERSION,
+            memory_policy_version=MEMORY_POLICY_VERSION,
         ),
     )
     ai_client: OpenAIClient | None = None
@@ -80,6 +84,11 @@ async def run_async(config: AppConfig) -> None:
             )
         tasks.append(
             asyncio.create_task(OutboxWorker(database, bot).run(), name="outbox-worker")
+        )
+        tasks.append(
+            asyncio.create_task(
+                MemoryCommitWorker(database).run(), name="memory-commit-worker"
+            )
         )
         await run_polling(bot, dispatcher)
     finally:

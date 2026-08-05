@@ -18,6 +18,7 @@ def create_telegram(
     bot = Bot(token=token)
     dispatcher = Dispatcher()
     dispatcher["status_text"] = status_text
+    dispatcher["incoming_service"] = incoming_service
     dispatcher.update.outer_middleware(PersistUpdateMiddleware(incoming_service))
     dispatcher.include_router(create_router())
     return bot, dispatcher
