@@ -88,6 +88,14 @@ class ConversationWorker:
                     memory_enabled=context.memory_enabled,
                     selected_memory_count=context.selected_memory_count,
                 )
+                self._generations.set_life_context(
+                    connection,
+                    job_id=job.id,
+                    kent_activity=context.kent_activity,
+                    kent_location=context.kent_location,
+                    kent_availability=context.kent_availability,
+                    selected_life_event_count=len(context.selected_life_events),
+                )
 
             started = monotonic()
             response = await self._ai_client.generate(context)
@@ -98,6 +106,7 @@ class ConversationWorker:
                 result = validate_response(
                     response.text,
                     selected_fact_ids=context.selected_fact_ids,
+                    selected_life_event_ids=context.selected_life_event_ids,
                     summary_requested=context.summary_requested,
                 )
                 reply = result.reply_text
@@ -115,6 +124,7 @@ class ConversationWorker:
                     result = validate_response(
                         repaired.text,
                         selected_fact_ids=context.selected_fact_ids,
+                        selected_life_event_ids=context.selected_life_event_ids,
                         summary_requested=context.summary_requested,
                     )
                     reply = result.reply_text
@@ -157,6 +167,18 @@ class ConversationWorker:
                             generation_id=generation_id,
                             used_fact_ids=result.used_memory_ids,
                         )
+                self._generations.record_life_context(
+                    connection,
+                    generation_id=generation_id,
+                    events=context.selected_life_events,
+                    now=completed_at,
+                )
+                if not fallback_used:
+                    self._generations.mark_used_life(
+                        connection,
+                        generation_id=generation_id,
+                        used_event_ids=result.used_life_event_ids,
+                    )
                 outbox_id = self._outbox.enqueue(
                     connection,
                     user_id=job.user_id,
@@ -164,6 +186,15 @@ class ConversationWorker:
                     idempotency_key=f"ai-job:{job.id}",
                     now=completed_at,
                 )
+                if not fallback_used:
+                    self._generations.reserve_disclosures(
+                        connection,
+                        generation_id=generation_id,
+                        user_id=job.user_id,
+                        outbox_message_id=outbox_id,
+                        used_event_ids=result.used_life_event_ids,
+                        now=completed_at,
+                    )
                 summary = None if fallback_used else result.conversation_summary_delta
                 if summary is not None and (
                     len(summary) > self._summary_max_characters

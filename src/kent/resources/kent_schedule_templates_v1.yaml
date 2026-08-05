@@ -1,0 +1,18 @@
+timezone: Europe/Paris
+weekday_evenings:
+  - {activity: chores, location: home, availability: normal, mood: calm, energy: 55}
+  - {activity: cycling, location: cycling_route, availability: limited, mood: good, energy: 70}
+  - {activity: family, location: family_home, availability: limited, mood: relaxed, energy: 60}
+  - {activity: friends, location: friend_home, availability: limited, mood: good, energy: 65}
+  - {activity: tennis, location: tennis_court, availability: limited, mood: good, energy: 68}
+  - {activity: free, location: home, availability: available, mood: relaxed, energy: 62}
+weekend_days:
+  - [cycling, cycling_route, limited, good, 75]
+  - [tennis, tennis_court, limited, good, 72]
+  - [family, family_home, limited, relaxed, 64]
+  - [friends, friend_home, limited, good, 66]
+  - [chores, home, normal, calm, 56]
+  - [relaxing, home, available, relaxed, 58]
+  - [watching_event, home, normal, focused, 55]
+special_dates:
+  '2026-12-25': special

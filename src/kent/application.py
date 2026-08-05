@@ -6,9 +6,13 @@ import logging
 from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
     CANON_VERSION,
+    DELAY_RULES_VERSION,
+    LIFE_POLICY_VERSION,
     MEMORY_POLICY_VERSION,
     PERSONA_PROMPT_VERSION,
     RESPONSE_SCHEMA_VERSION,
+    SCHEDULE_RULES_VERSION,
+    STORYLINE_RULES_VERSION,
 )
 from kent.bot.adapter import create_telegram, run_polling
 from kent.bot.messages import status_message
@@ -23,9 +27,19 @@ from kent.repositories import (
 from kent.resources.loader import load_prompts
 from kent.services import IncomingMessageService
 from kent.services.context_builder import ContextBuilder
+from kent.services.kent_schedule_service import KentScheduleService
+from kent.services.kent_state_service import KentStateService
+from kent.services.kent_storyline_service import KentStorylineService
+from kent.services.life_context_selector import LifeContextSelector
 from kent.services.memory_candidate_validator import MemoryCandidateValidator
 from kent.services.memory_selector import MemorySelector
-from kent.workers import ConversationWorker, MemoryCommitWorker, OutboxWorker
+from kent.workers import (
+    ConversationWorker,
+    LifeDisclosureWorker,
+    LifeMaintenanceWorker,
+    MemoryCommitWorker,
+    OutboxWorker,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +59,15 @@ async def run_async(config: AppConfig) -> None:
         summary_limit=config.memory_summary_limit,
         char_limit=config.memory_context_char_limit,
     )
+    schedule_service = KentScheduleService(database, config.kent_timezone)
+    state_service = KentStateService(database, schedule_service)
+    storyline_service = KentStorylineService(
+        database, config.life_active_storyline_limit
+    )
+    if config.kent_database_path != ":memory:":
+        schedule_service.ensure_today_and_tomorrow(
+            days_ahead=config.life_plan_days_ahead
+        )
     memory_validator = MemoryCandidateValidator(
         min_confidence=config.memory_min_confidence,
         min_importance=config.memory_min_importance,
@@ -61,6 +84,12 @@ async def run_async(config: AppConfig) -> None:
         summary_trigger_messages=config.summary_trigger_unsummarized_messages,
         summary_trigger_characters=config.summary_trigger_unsummarized_characters,
         summary_context_limit=config.summary_context_limit,
+        kent_state_service=state_service,
+        life_context_selector=LifeContextSelector(
+            limit=config.life_event_context_limit,
+            max_age_hours=config.life_event_max_age_hours,
+            char_limit=config.life_context_char_limit,
+        ),
     )
     service = IncomingMessageService(
         database,
@@ -68,6 +97,8 @@ async def run_async(config: AppConfig) -> None:
         TelegramUpdateRepository(),
         MessageRepository(),
         ConversationBufferRepository(),
+        state_service,
+        schedule_service,
     )
     bot, dispatcher = create_telegram(
         token,
@@ -79,6 +110,14 @@ async def run_async(config: AppConfig) -> None:
             prompt_version=PERSONA_PROMPT_VERSION,
             schema_version=RESPONSE_SCHEMA_VERSION,
             memory_policy_version=MEMORY_POLICY_VERSION,
+            runtime_mode=config.kent_runtime_mode,
+            life_policy_version=LIFE_POLICY_VERSION,
+            schedule_rules_version=SCHEDULE_RULES_VERSION,
+            delay_rules_version=DELAY_RULES_VERSION,
+            storyline_rules_version=STORYLINE_RULES_VERSION,
+            kent_activity="unknown"
+            if config.kent_database_path == ":memory:"
+            else state_service.state_at().activity,
         ),
     )
     ai_client: OpenAIClient | None = None
@@ -101,6 +140,23 @@ async def run_async(config: AppConfig) -> None:
                     name="conversation-worker",
                 )
             )
+        tasks.append(
+            asyncio.create_task(
+                LifeMaintenanceWorker(
+                    schedule_service,
+                    state_service,
+                    storyline_service,
+                    interval_seconds=config.life_maintenance_interval_seconds,
+                    days_ahead=config.life_plan_days_ahead,
+                ).run(),
+                name="life-maintenance-worker",
+            )
+        )
+        tasks.append(
+            asyncio.create_task(
+                LifeDisclosureWorker(database).run(), name="life-disclosure-worker"
+            )
+        )
         tasks.append(
             asyncio.create_task(OutboxWorker(database, bot).run(), name="outbox-worker")
         )

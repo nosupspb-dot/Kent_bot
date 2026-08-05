@@ -66,9 +66,11 @@ class ConversationBufferRepository:
                 (message_at, now, buffer_id),
             )
             connection.execute(
-                """UPDATE scheduled_jobs SET due_at = ?, updated_at = ?
+                """UPDATE scheduled_jobs
+                SET due_at = CASE WHEN due_at > ? THEN due_at ELSE ? END,
+                    updated_at = ?
                 WHERE id = ? AND status = 'pending'""",
-                (due_at, now, job_id),
+                (due_at, due_at, now, job_id),
             )
         connection.execute(
             """INSERT INTO conversation_buffer_messages(buffer_id, message_id)

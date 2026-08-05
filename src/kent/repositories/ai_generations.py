@@ -177,6 +177,93 @@ class AIGenerationRepository:
             ),
         )
 
+    def set_life_context(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        job_id: int,
+        kent_activity: str | None,
+        kent_location: str | None,
+        kent_availability: str | None,
+        selected_life_event_count: int,
+    ) -> None:
+        from kent.ai.versions import (
+            DELAY_RULES_VERSION,
+            LIFE_POLICY_VERSION,
+            SCHEDULE_RULES_VERSION,
+            STORYLINE_RULES_VERSION,
+        )
+
+        connection.execute(
+            """UPDATE ai_generations SET life_policy_version=?, schedule_rules_version=?, delay_rules_version=?, storyline_rules_version=?, kent_activity=?, kent_location=?, kent_availability=?, selected_life_event_count=? WHERE scheduled_job_id=?""",
+            (
+                LIFE_POLICY_VERSION,
+                SCHEDULE_RULES_VERSION,
+                DELAY_RULES_VERSION,
+                STORYLINE_RULES_VERSION,
+                kent_activity,
+                kent_location,
+                kent_availability,
+                selected_life_event_count,
+                job_id,
+            ),
+        )
+
+    def record_life_context(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        generation_id: int,
+        events: tuple[tuple[int, str, str, int], ...],
+        now: str,
+    ) -> None:
+        for event_id, _text, reason, rank in events:
+            connection.execute(
+                """INSERT INTO generation_life_context(ai_generation_id,kent_event_id,selection_reason,rank,created_at)
+                SELECT ?, id, ?, ?, ? FROM kent_events WHERE id=?
+                ON CONFLICT(ai_generation_id,kent_event_id) DO UPDATE SET selection_reason=excluded.selection_reason, rank=excluded.rank""",
+                (generation_id, reason, rank, now, event_id),
+            )
+
+    def mark_used_life(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        generation_id: int,
+        used_event_ids: tuple[int, ...],
+    ) -> None:
+        connection.execute(
+            "UPDATE generation_life_context SET model_reported_used=0 WHERE ai_generation_id=?",
+            (generation_id,),
+        )
+        for event_id in used_event_ids:
+            connection.execute(
+                "UPDATE generation_life_context SET model_reported_used=1 WHERE ai_generation_id=? AND kent_event_id=?",
+                (generation_id, event_id),
+            )
+        connection.execute(
+            "UPDATE ai_generations SET model_reported_used_life_event_count=? WHERE id=?",
+            (len(used_event_ids), generation_id),
+        )
+
+    def reserve_disclosures(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        generation_id: int,
+        user_id: int,
+        outbox_message_id: int,
+        used_event_ids: tuple[int, ...],
+        now: str,
+    ) -> None:
+        for event_id in used_event_ids:
+            connection.execute(
+                """INSERT INTO event_disclosures(kent_event_id,user_id,ai_generation_id,outbox_message_id,status,selected_at,updated_at,created_at)
+                VALUES (?, ?, ?, ?, 'reserved', ?, ?, ?)
+                ON CONFLICT(kent_event_id,user_id) DO UPDATE SET status=CASE WHEN status='disclosed' THEN status ELSE 'reserved' END, ai_generation_id=CASE WHEN status='disclosed' THEN ai_generation_id ELSE excluded.ai_generation_id END, outbox_message_id=CASE WHEN status='disclosed' THEN outbox_message_id ELSE excluded.outbox_message_id END, selected_at=CASE WHEN status='disclosed' THEN selected_at ELSE excluded.selected_at END, updated_at=excluded.updated_at""",
+                (event_id, user_id, generation_id, outbox_message_id, now, now, now),
+            )
+
     def fail(
         self, connection: sqlite3.Connection, *, job_id: int, error_type: str, now: str
     ) -> None:

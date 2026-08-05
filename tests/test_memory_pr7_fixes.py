@@ -532,6 +532,7 @@ def test_bracketed_memory_ids_are_rejected_but_formula_one_is_allowed() -> None:
                 "reply_language": "mixed",
                 "correction": None,
                 "used_memory_ids": [],
+                "used_life_event_ids": [],
                 "memory_candidates": [],
                 "learning_observations": [],
                 "storyline_suggestions": [],
@@ -543,7 +544,7 @@ def test_bracketed_memory_ids_are_rejected_but_formula_one_is_allowed() -> None:
     try:
         validate_response(raw("Я использовал [F12]."))
     except ResponseValidationError as exc:
-        assert str(exc) == "memory_id_disclosure"
+        assert str(exc) == "technical_id_disclosure"
     else:
         raise AssertionError("memory id disclosure was accepted")
     assert validate_response(raw("Formula 1 — это нормально.")).reply_text.startswith(

@@ -177,3 +177,50 @@ Additional memory and summary environment settings:
 | `SUMMARY_TRIGGER_UNSUMMARIZED_CHARACTERS` | `2500` | Unsummarized character threshold |
 | `SUMMARY_MAX_CHARACTERS` | `800` | Maximum accepted summary delta length |
 | `SUMMARY_CONTEXT_LIMIT` | `2` | Summary selection limit |
+
+## Kent simulated life engine
+
+Kent now has one global simulated life shared by every user. The life is modeled by deterministic Python code and SQLite state, not by a separate OpenAI planning call. It remains an honest AI-character simulation: Kent may talk about modeled activities or events, but must not claim proof of physical existence, exact geolocation, photos, documents, calls, real weather, or real Formula 1 / tennis results.
+
+### Timezone and daily plans
+
+Kent's production timezone is `Europe/Paris` and the code uses `zoneinfo.ZoneInfo`, so daylight-saving transitions are handled by the standard library rather than by fixed UTC offsets. A daily plan is created for the French local day from versioned packaged schedule resources. The plan is deterministic for the same local date and rules version, is stored in SQLite, and covers the whole local day with non-overlapping blocks.
+
+### Current state
+
+The current state is derived from the active schedule block, local time, and deterministic modifiers. It contains activity, broad location, availability, mood, and energy. The durable `kent_states` row is only a recoverable snapshot; if it is missing or stale, services rebuild state from the daily plan.
+
+### Runtime modes and delays
+
+`KENT_RUNTIME_MODE` controls life delays:
+
+```bat
+set "KENT_RUNTIME_MODE=fast_test"
+```
+
+`fast_test` keeps relative behavior but uses seconds, so local smoke tests are fast. `no_delay` removes life delay while keeping a short conversation buffer quiet period for quick-message merging. `production` uses realistic delays; if Kent is sleeping, a reply may be scheduled for after wake-up plus deterministic jitter:
+
+```bat
+set "KENT_RUNTIME_MODE=production"
+```
+
+Quick consecutive messages are still merged into one pending conversation buffer and one scheduled job. Later messages in that buffer never shorten the due time; they can only extend it to the quiet period if needed.
+
+### Storylines and disclosures
+
+Storylines are long-running deterministic threads such as bicycle repair, family help, or a garage case. They advance offline without OpenAI, create controlled life events from local templates, and never use user facts. At most two life events are offered to the response context. An event is marked disclosed to a particular user only after its outbox message is confirmed `sent`; failed outbox delivery returns the event to available.
+
+### Commands
+
+`/kent` shows Kent's current broad activity, location, mood, and availability without OpenAI and without artificial delay. `/kent today` shows an approximate plan for the current French day. `/status` includes safe runtime and life resource versions.
+
+### Fast smoke test
+
+Run:
+
+```bash
+python -m pip install -e ".[dev]"
+pytest tests/test_kent_life.py
+```
+
+Initiative messages, Learning Engine, voice, images, real weather, and real sports schedules are intentionally not implemented in this stage.

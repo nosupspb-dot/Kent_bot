@@ -4,6 +4,7 @@ import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _DEFAULT_APP_ENV = "development"
 _DEFAULT_LOG_LEVEL = "INFO"
@@ -24,6 +25,8 @@ _DEFAULT_SUMMARY_TRIGGER_MESSAGES = 8
 _DEFAULT_SUMMARY_TRIGGER_CHARACTERS = 2500
 _DEFAULT_SUMMARY_MAX_CHARACTERS = 800
 _DEFAULT_SUMMARY_CONTEXT_LIMIT = 2
+_DEFAULT_KENT_RUNTIME_MODE = "fast_test"
+_DEFAULT_KENT_TIMEZONE = "Europe/Paris"
 _VALID_LOG_LEVELS = frozenset(logging.getLevelNamesMapping())
 
 
@@ -52,6 +55,15 @@ class AppConfig:
     summary_trigger_unsummarized_characters: int = _DEFAULT_SUMMARY_TRIGGER_CHARACTERS
     summary_max_characters: int = _DEFAULT_SUMMARY_MAX_CHARACTERS
     summary_context_limit: int = _DEFAULT_SUMMARY_CONTEXT_LIMIT
+    kent_runtime_mode: str = _DEFAULT_KENT_RUNTIME_MODE
+    kent_timezone: str = _DEFAULT_KENT_TIMEZONE
+    life_maintenance_interval_seconds: int = 60
+    life_plan_days_ahead: int = 2
+    life_event_context_limit: int = 2
+    life_active_storyline_limit: int = 2
+    life_event_max_age_hours: int = 168
+    life_context_char_limit: int = 1000
+    buffer_quiet_seconds: int = 2
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -125,8 +137,25 @@ class AppConfig:
             memory_min_importance = float(
                 values.get("MEMORY_MIN_IMPORTANCE", str(_DEFAULT_MEMORY_MIN_IMPORTANCE))
             )
+            life_maintenance_interval_seconds = int(
+                values.get("LIFE_MAINTENANCE_INTERVAL_SECONDS", "60")
+            )
+            life_plan_days_ahead = int(values.get("LIFE_PLAN_DAYS_AHEAD", "2"))
+            life_event_context_limit = int(values.get("LIFE_EVENT_CONTEXT_LIMIT", "2"))
+            life_active_storyline_limit = int(
+                values.get("LIFE_ACTIVE_STORYLINE_LIMIT", "2")
+            )
+            life_event_max_age_hours = int(
+                values.get("LIFE_EVENT_MAX_AGE_HOURS", "168")
+            )
+            life_context_char_limit = int(values.get("LIFE_CONTEXT_CHAR_LIMIT", "1000"))
+            buffer_quiet_seconds = int(values.get("BUFFER_QUIET_SECONDS", "2"))
         except ValueError as exc:
             raise ValueError("Context limits must be integers") from exc
+        kent_runtime_mode = values.get(
+            "KENT_RUNTIME_MODE", _DEFAULT_KENT_RUNTIME_MODE
+        ).strip()
+        kent_timezone = values.get("KENT_TIMEZONE", _DEFAULT_KENT_TIMEZONE).strip()
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
         if openai_api_key is not None:
@@ -143,6 +172,31 @@ class AppConfig:
             raise ValueError("OPENAI_MODEL must not be empty")
         if context_max_messages < 1 or context_max_characters < 1:
             raise ValueError("Context limits must be positive")
+        if kent_runtime_mode not in {"production", "fast_test", "no_delay"}:
+            raise ValueError(
+                "Invalid KENT_RUNTIME_MODE; expected production, fast_test, or no_delay"
+            )
+        if not kent_timezone:
+            raise ValueError("KENT_TIMEZONE must not be empty")
+        try:
+            ZoneInfo(kent_timezone)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Invalid KENT_TIMEZONE {kent_timezone!r}") from exc
+        if (
+            min(
+                life_maintenance_interval_seconds,
+                life_plan_days_ahead,
+                life_event_context_limit,
+                life_active_storyline_limit,
+                life_event_max_age_hours,
+                life_context_char_limit,
+                buffer_quiet_seconds,
+            )
+            < 1
+        ):
+            raise ValueError("Life configuration values must be positive")
+        if life_event_context_limit > 2 or life_active_storyline_limit > 2:
+            raise ValueError("Life event and active storyline limits must not exceed 2")
 
         if (
             min(memory_min_confidence, memory_min_importance) < 0
@@ -189,6 +243,15 @@ class AppConfig:
             summary_trigger_unsummarized_characters=summary_trigger_unsummarized_characters,
             summary_max_characters=summary_max_characters,
             summary_context_limit=summary_context_limit,
+            kent_runtime_mode=kent_runtime_mode,
+            kent_timezone=kent_timezone,
+            life_maintenance_interval_seconds=life_maintenance_interval_seconds,
+            life_plan_days_ahead=life_plan_days_ahead,
+            life_event_context_limit=life_event_context_limit,
+            life_active_storyline_limit=life_active_storyline_limit,
+            life_event_max_age_hours=life_event_max_age_hours,
+            life_context_char_limit=life_context_char_limit,
+            buffer_quiet_seconds=buffer_quiet_seconds,
         )
 
     def require_telegram_bot_token(self) -> str:

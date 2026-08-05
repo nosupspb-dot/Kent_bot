@@ -47,6 +47,7 @@ def valid_reply(text: str = "Oui !") -> str:
             "reply_language": "mixed",
             "correction": None,
             "used_memory_ids": [],
+            "used_life_event_ids": [],
             "memory_candidates": [],
             "learning_observations": [],
             "storyline_suggestions": [],

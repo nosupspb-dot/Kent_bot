@@ -14,6 +14,8 @@ from kent.repositories import (
     TelegramUpdateRepository,
     UserRepository,
 )
+from kent.services.kent_schedule_service import KentScheduleService
+from kent.services.kent_state_service import KentStateService
 
 
 class IncomingMessageService:
@@ -26,6 +28,8 @@ class IncomingMessageService:
         updates: TelegramUpdateRepository,
         messages: MessageRepository,
         buffers: ConversationBufferRepository,
+        kent_state_service: KentStateService | None = None,
+        kent_schedule_service: KentScheduleService | None = None,
     ) -> None:
         self._database = database
         self._users = users
@@ -33,6 +37,8 @@ class IncomingMessageService:
         self._messages = messages
         self._buffers = buffers
         self._memory = MemoryRepository()
+        self._kent_state_service = kent_state_service
+        self._kent_schedule_service = kent_schedule_service
 
     def register(self, update: Update) -> bool:
         """Persist an update and inbound text; return false for a duplicate id."""
@@ -86,6 +92,20 @@ class IncomingMessageService:
                             now=current.isoformat(),
                         )
         return True
+
+    def kent_text(self) -> str:
+        if self._kent_state_service is None:
+            return "Жизнь Кента пока не настроена."
+        state = self._kent_state_service.state_at()
+        return f"Сейчас Кент: {state.activity}; место — {state.location}; настроение — {state.mood}; доступность — {state.availability}."
+
+    def kent_today_text(self) -> str:
+        if self._kent_schedule_service is None:
+            return "План дня Кента пока не настроен."
+        from datetime import UTC, datetime
+
+        local_date = datetime.now(UTC).astimezone(self._kent_schedule_service.tz).date()
+        return self._kent_schedule_service.day_summary(local_date)
 
     def memory_text(self, telegram_user_id: int) -> str:
         now = datetime.now(UTC).isoformat()

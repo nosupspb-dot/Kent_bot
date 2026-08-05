@@ -1,6 +1,7 @@
 """Transactional application services for durable message queues."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 from kent.db import Database
 from kent.repositories import (
@@ -9,6 +10,22 @@ from kent.repositories import (
     QueueItem,
     ScheduledJobRepository,
 )
+
+
+class DelayPlannerProtocol(Protocol):
+    def plan(
+        self,
+        *,
+        scheduled_job_id: int,
+        user_id: int,
+        requested_at: datetime,
+        idempotency_key: str,
+        bypass_reason: str = "none",
+    ) -> object: ...
+
+
+class UrgencyClassifierProtocol(Protocol):
+    def is_urgent_safety(self, text: str) -> bool: ...
 
 
 class ConversationBufferService:
@@ -20,10 +37,14 @@ class ConversationBufferService:
         buffers: ConversationBufferRepository,
         *,
         quiet_period: timedelta = timedelta(seconds=2),
+        delay_planner: DelayPlannerProtocol | None = None,
+        urgency_classifier: UrgencyClassifierProtocol | None = None,
     ) -> None:
         self._database = database
         self._buffers = buffers
         self._quiet_period = quiet_period
+        self._delay_planner = delay_planner
+        self._urgency_classifier = urgency_classifier
 
     def append(
         self,
@@ -38,7 +59,7 @@ class ConversationBufferService:
         due_at = current + self._quiet_period
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            return self._buffers.append(
+            buffer_id = self._buffers.append(
                 connection,
                 user_id=user_id,
                 message_id=message_id,
@@ -46,6 +67,34 @@ class ConversationBufferService:
                 due_at=due_at.isoformat(),
                 now=current.isoformat(),
             )
+            if self._delay_planner is not None:
+                row = connection.execute(
+                    "SELECT scheduled_job_id FROM conversation_buffers WHERE id=?",
+                    (buffer_id,),
+                ).fetchone()
+                job_id = int(row[0])
+                key = connection.execute(
+                    "SELECT idempotency_key FROM scheduled_jobs WHERE id=?", (job_id,)
+                ).fetchone()[0]
+                bypass = (
+                    "urgent_safety"
+                    if self._urgency_classifier is not None
+                    and self._urgency_classifier.is_urgent_safety(
+                        connection.execute(
+                            "SELECT text FROM messages WHERE id=?", (message_id,)
+                        ).fetchone()[0]
+                        or ""
+                    )
+                    else "none"
+                )
+                self._delay_planner.plan(
+                    scheduled_job_id=job_id,
+                    user_id=user_id,
+                    requested_at=current,
+                    idempotency_key=str(key),
+                    bypass_reason=bypass,
+                )
+            return buffer_id
 
 
 class ScheduledJobService:
