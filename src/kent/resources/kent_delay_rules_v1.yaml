@@ -1,0 +1,24 @@
+{
+  "max_delay_seconds": 43200,
+  "production": {
+    "sleeping": {"base": 0, "jitter_min": 300, "jitter_max": 1800},
+    "working": {"base": 2700, "jitter_min": 300, "jitter_max": 2400},
+    "commuting": {"base": 1200, "jitter_min": 120, "jitter_max": 900},
+    "lunch": {"base": 300, "jitter_min": 30, "jitter_max": 420},
+    "free": {"base": 180, "jitter_min": 30, "jitter_max": 300},
+    "chores": {"base": 900, "jitter_min": 60, "jitter_max": 900},
+    "family": {"base": 1800, "jitter_min": 180, "jitter_max": 1800},
+    "friends": {"base": 1800, "jitter_min": 180, "jitter_max": 1800},
+    "cycling": {"base": 2100, "jitter_min": 180, "jitter_max": 1800},
+    "tennis": {"base": 2100, "jitter_min": 180, "jitter_max": 1800},
+    "watching_event": {"base": 1500, "jitter_min": 120, "jitter_max": 1200},
+    "relaxing": {"base": 420, "jitter_min": 60, "jitter_max": 600},
+    "morning_routine": {"base": 600, "jitter_min": 60, "jitter_max": 600}
+  },
+  "fast_test": {
+    "unavailable": {"base": 7, "jitter_min": 0, "jitter_max": 5},
+    "limited": {"base": 4, "jitter_min": 0, "jitter_max": 3},
+    "normal": {"base": 2, "jitter_min": 0, "jitter_max": 2},
+    "available": {"base": 1, "jitter_min": 0, "jitter_max": 1}
+  }
+}

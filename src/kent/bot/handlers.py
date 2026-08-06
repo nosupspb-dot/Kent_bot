@@ -72,11 +72,24 @@ async def privacy_handler(
     return await message.answer(incoming_service.privacy_text(message.from_user.id))
 
 
+async def kent_handler(
+    message: Message, incoming_service: IncomingMessageService
+) -> Message:
+    text = (message.text or "").strip().casefold()
+    if text == "/kent today":
+        return await message.answer(incoming_service.kent_today_text())
+    return await message.answer(incoming_service.kent_text())
+
+
 async def status_handler(
-    message: Message, status_text: str = STATUS_MESSAGE
+    message: Message,
+    incoming_service: IncomingMessageService | None = None,
+    status_text: dict[str, object] | str = STATUS_MESSAGE,
 ) -> Message:
     """Report transport, persistence and configured AI status safely."""
-    return await message.answer(status_text)
+    if isinstance(status_text, dict) and incoming_service is not None:
+        return await message.answer(incoming_service.status_text(**status_text))
+    return await message.answer(str(status_text))
 
 
 async def text_handler(message: Message) -> None:
@@ -117,6 +130,7 @@ def create_router() -> Router:
     router.message.register(start_handler, Command("start"))
     router.message.register(help_handler, Command("help"))
     router.message.register(status_handler, Command("status"))
+    router.message.register(kent_handler, Command("kent"))
     router.message.register(memory_handler, Command("memory"))
     router.message.register(forget_handler, Command("forget"))
     router.message.register(privacy_handler, Command("privacy"))

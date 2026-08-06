@@ -12,7 +12,10 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def create_telegram(
-    token: str, incoming_service: IncomingMessageService, *, status_text: str
+    token: str,
+    incoming_service: IncomingMessageService,
+    *,
+    status_text: str | dict[str, object],
 ) -> tuple[Bot, Dispatcher]:
     """Construct isolated Telegram SDK objects and register handlers."""
     bot = Bot(token=token)

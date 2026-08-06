@@ -34,6 +34,7 @@ def response(**updates: object) -> str:
         "reply_language": "mixed",
         "correction": None,
         "used_memory_ids": [],
+        "used_life_event_ids": [],
         "memory_candidates": [],
         "learning_observations": [],
         "storyline_suggestions": [],
@@ -63,7 +64,7 @@ def test_canon_and_prompts_lock_personality() -> None:
         PERSONA_PROMPT_VERSION,
         DIALOGUE_POLICY_VERSION,
         RESPONSE_SCHEMA_VERSION,
-    ) == ("1", "1", "1", "2")
+    ) == ("1", "1", "1", "3")
 
 
 def test_missing_canon_field_fails_safely(tmp_path: Path) -> None:

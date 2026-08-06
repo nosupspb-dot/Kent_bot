@@ -27,9 +27,16 @@ class ConversationBufferRepository:
         due_at: str,
         now: str,
     ) -> int:
+        connection.execute(
+            """UPDATE conversation_buffers SET state='processing', updated_at=?
+            WHERE state='pending' AND user_id=? AND scheduled_job_id IN (
+                SELECT id FROM scheduled_jobs WHERE status!='pending')""",
+            (now, user_id),
+        )
         row = connection.execute(
-            """SELECT id, scheduled_job_id FROM conversation_buffers
-            WHERE user_id = ? AND state = 'pending'""",
+            """SELECT cb.id, cb.scheduled_job_id FROM conversation_buffers cb
+            JOIN scheduled_jobs sj ON sj.id = cb.scheduled_job_id
+            WHERE cb.user_id = ? AND cb.state = 'pending' AND sj.status = 'pending'""",
             (user_id,),
         ).fetchone()
         if row is None:
@@ -66,9 +73,11 @@ class ConversationBufferRepository:
                 (message_at, now, buffer_id),
             )
             connection.execute(
-                """UPDATE scheduled_jobs SET due_at = ?, updated_at = ?
+                """UPDATE scheduled_jobs
+                SET due_at = CASE WHEN due_at > ? THEN due_at ELSE ? END,
+                    updated_at = ?
                 WHERE id = ? AND status = 'pending'""",
-                (due_at, now, job_id),
+                (due_at, due_at, now, job_id),
             )
         connection.execute(
             """INSERT INTO conversation_buffer_messages(buffer_id, message_id)

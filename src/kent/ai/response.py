@@ -83,6 +83,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "reply_language",
         "correction",
         "used_memory_ids",
+        "used_life_event_ids",
         "memory_candidates",
         "learning_observations",
         "storyline_suggestions",
@@ -97,6 +98,12 @@ RESPONSE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "integer", "minimum": 1},
             "maxItems": 6,
+            "uniqueItems": True,
+        },
+        "used_life_event_ids": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "maxItems": 2,
             "uniqueItems": True,
         },
         "memory_candidates": {
@@ -117,7 +124,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
 }
 RESPONSE_FORMAT: dict[str, Any] = {
     "type": "json_schema",
-    "name": "kent_dialogue_response_v2",
+    "name": "kent_dialogue_response_v3",
     "strict": True,
     "schema": RESPONSE_SCHEMA,
 }
@@ -153,6 +160,7 @@ class DialogueResult:
     reply_language: ReplyLanguage
     correction: Correction | None
     used_memory_ids: tuple[int, ...]
+    used_life_event_ids: tuple[int, ...]
     memory_candidates: tuple[MemoryCandidate, ...]
     conversation_summary_delta: str | None
     safety_flags: tuple[str, ...]
@@ -226,6 +234,7 @@ def validate_response(
     raw: str,
     *,
     selected_fact_ids: set[int] | None = None,
+    selected_life_event_ids: set[int] | None = None,
     summary_requested: bool = False,
 ) -> DialogueResult:
     """Parse a response without retaining reasoning or unrecognised data."""
@@ -253,6 +262,16 @@ def validate_response(
     allowed = selected_fact_ids or set()
     if any(item not in allowed for item in used):
         raise ResponseValidationError("foreign_used_memory_id")
+    used_life = value["used_life_event_ids"]
+    if (not isinstance(used_life, list)) or any(
+        isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in used_life
+    ):
+        raise ResponseValidationError("invalid_used_life_event_ids")
+    if len(used_life) > 2 or len(set(used_life)) != len(used_life):
+        raise ResponseValidationError("invalid_used_life_event_ids")
+    allowed_life = selected_life_event_ids or set()
+    if any(item not in allowed_life for item in used_life):
+        raise ResponseValidationError("foreign_used_life_event_id")
     raw_candidates = value["memory_candidates"]
     if (
         not isinstance(raw_candidates, list)
@@ -295,10 +314,17 @@ def validate_response(
         raise ResponseValidationError("prompt_disclosure")
     import re
 
-    if re.search(r"\[[FTL]\d+\]", reply):
-        raise ResponseValidationError("memory_id_disclosure")
+    if re.search(r"\[[FTLE]\d+\]", reply):
+        raise ResponseValidationError("technical_id_disclosure")
     return DialogueResult(
-        reply, language, correction, tuple(used), candidates, summary, tuple(flags)
+        reply,
+        language,
+        correction,
+        tuple(used),
+        tuple(used_life),
+        candidates,
+        summary,
+        tuple(flags),
     )
 
 
