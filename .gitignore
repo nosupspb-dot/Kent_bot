@@ -218,6 +218,10 @@ __marimo__/
 .streamlit/secrets.toml
 # Kent specific
 .env
+.venv/
+data/*.db
+data/*.db-shm
+data/*.db-wal
 *.db
 *.sqlite
 *.sqlite3

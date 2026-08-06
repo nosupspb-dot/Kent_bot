@@ -5,6 +5,31 @@ than a conventional tutor or generic assistant. This repository provides the fir
 live AI dialogue pipeline. Long-term memory, learning, and Kent's simulated life are
 not implemented yet.
 
+## Быстрый запуск на Windows
+
+В `cmd` из корня репозитория выполните установку:
+
+```bat
+scripts\setup_local.cmd
+```
+
+Затем в том же окне `cmd` задайте секреты только через переменные окружения и
+запустите Кента:
+
+```bat
+set "TELEGRAM_BOT_TOKEN=ТВОЙ_ТЕЛЕГРАМ_ТОКЕН"
+set "OPENAI_API_KEY=ТВОЙ_OPENAI_API_КЛЮЧ"
+set "OPENAI_MODEL=gpt-5-mini"
+set "KENT_RUNTIME_MODE=fast_test"
+
+scripts\run_local.cmd
+```
+
+Для остановки нажмите `Ctrl+C`. Бот работает, пока открыто это окно `cmd`.
+Никогда не отправляйте токены в чат и не добавляйте их в GitHub. Режим
+`fast_test` предназначен для первой проверки и отвечает с задержкой в несколько
+секунд; `production` во время первого тестирования пока не включайте.
+
 ## Requirements and installation
 
 - Python 3.12 or newer
