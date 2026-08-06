@@ -3,20 +3,20 @@
 
 START_MESSAGE = (
     "Привет! Я Кент — AI-персонаж для дружеской практики французского. "
-    "Сейчас продукт ещё разрабатывается, а разговорный AI-модуль пока не подключён."
+    "Пиши обычным текстом, а я отвечу как французский друг с собственной моделируемой жизнью."
 )
 
 HELP_MESSAGE = """Доступные команды:
 /start — знакомство
 /help — эта справка
-/status — технический статус
+/status — безопасный технический статус
 /kent — что сейчас делает Кент
 /kent today — укрупнённый план дня Кента
-/memory — показать память
-/privacy — настройки приватности
+/memory — показать сохранённую производную память
+/memory why F12 — объяснить факт памяти
+/privacy on|off — включить или выключить пользовательскую память
 /forget F12 — удалить элемент памяти
-
-Полноценный разговорный модуль появится на следующем этапе."""
+/forget all — удалить производную память о тебе"""
 
 
 def status_message(
@@ -32,7 +32,7 @@ def status_message(
     schedule_rules_version: str = "1",
     delay_rules_version: str = "1",
     storyline_rules_version: str = "1",
-    kent_activity: str = "unknown",
+    kent_activity: str = "неизвестно",
 ) -> str:
     """Build a safe status report which never contains credentials."""
     ai = f"подключён (модель: {model})" if ai_configured else "не настроен"

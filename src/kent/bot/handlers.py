@@ -82,10 +82,14 @@ async def kent_handler(
 
 
 async def status_handler(
-    message: Message, status_text: str = STATUS_MESSAGE
+    message: Message,
+    incoming_service: IncomingMessageService | None = None,
+    status_text: dict[str, object] | str = STATUS_MESSAGE,
 ) -> Message:
     """Report transport, persistence and configured AI status safely."""
-    return await message.answer(status_text)
+    if isinstance(status_text, dict) and incoming_service is not None:
+        return await message.answer(incoming_service.status_text(**status_text))
+    return await message.answer(str(status_text))
 
 
 async def text_handler(message: Message) -> None:

@@ -88,6 +88,10 @@ class ResponseDelayPlanner:
                         due.isoformat(),
                     ),
                 )
+                c.execute(
+                    "UPDATE response_delay_decisions SET due_at=? WHERE scheduled_job_id=? AND due_at < ?",
+                    (due.isoformat(), scheduled_job_id, due.isoformat()),
+                )
             return DelayDecision(due, int(row[1]), int(row[2]), str(row[3]))
         state = self._state.state_at_in_connection(c, current)
         reason = (

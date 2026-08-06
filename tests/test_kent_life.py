@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kent.ai import load_canon
 from kent.ai.response import ResponseValidationError, validate_response
 from kent.db import Database
 from kent.repositories import (
@@ -241,6 +242,7 @@ def test_storyline_context_validation_and_disclosure(tmp_path: Path) -> None:
 from aiogram.types import Chat, Message, Update, User
 
 from kent.application import _supervise_worker
+from kent.bot.messages import HELP_MESSAGE, START_MESSAGE
 from kent.repositories import (
     ConversationBufferRepository,
     MessageRepository,
@@ -251,6 +253,7 @@ from kent.resources.life import (
     ActivityChoice,
     DelayRule,
     DelayRules,
+    LifeConfigurationError,
     ScheduleBlockRule,
     ScheduleRules,
     StorylineRules,
@@ -259,6 +262,7 @@ from kent.resources.life import (
     load_schedule_rules,
     load_storyline_rules,
 )
+from kent.services.context_builder import ContextBuilder
 from kent.services.incoming_message_service import IncomingMessageService
 from kent.services.queue_service import ConversationBufferService
 
@@ -382,8 +386,10 @@ def test_yaml_rules_affect_schedule_delay_and_storyline(tmp_path: Path) -> None:
                 ActivityChoice("free", "home", "available", "good", 90),
             ),
         ),
+        "18:15",
         (ActivityChoice("tennis", "tennis_court", "limited", "good", 77),),
         ("23:00",),
+        ActivityChoice("sleeping", "home", "unavailable", "calm", 10),
         (
             ScheduleBlockRule(
                 "00:00",
@@ -411,6 +417,7 @@ def test_yaml_rules_affect_schedule_delay_and_storyline(tmp_path: Path) -> None:
                 ActivityChoice("sleeping", "home", "unavailable", "calm", 10),
             ),
         ),
+        (("10:00", "12:30"), ("14:00", "18:00")),
         (ActivityChoice("cycling", "cycling_route", "limited", "good", 77),),
         {},
     )
@@ -458,7 +465,13 @@ def test_yaml_rules_affect_schedule_delay_and_storyline(tmp_path: Path) -> None:
         == 6
     )
     story_rules = StorylineRules(
-        3, 9, {"bicycle_noise": StorylineTemplate(9, ("step one", "step two"))}
+        3,
+        9,
+        {
+            "bicycle_noise": StorylineTemplate(
+                9, "история с тестом", ("step one", "step two")
+            )
+        },
     )
     KentStorylineService(database, rules=story_rules).maintain(
         datetime(2026, 8, 5, tzinfo=UTC)
@@ -553,3 +566,150 @@ def test_worker_supervision_restarts_with_backoff(monkeypatch: Any) -> None:
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(_supervise_worker("x", failing))
     assert calls["sleep"] == [1.0, 2.0]
+
+
+def test_second_message_syncs_decision_due_at_without_changing_jitter(
+    tmp_path: Path,
+) -> None:
+    database = db(tmp_path)
+    service = _wired_service(database, "no_delay", quiet=20)
+    now = datetime(2026, 8, 5, 12, tzinfo=UTC)
+    assert service.register(_update(31, 31, "Salut", now))
+    with database.connect() as c:
+        before = c.execute(
+            "SELECT due_at, base_delay_seconds, jitter_seconds, requested_at, state_activity FROM response_delay_decisions"
+        ).fetchone()
+    assert service.register(_update(32, 32, "encore", now + timedelta(seconds=10)))
+    with database.connect() as c:
+        job_due = c.execute("SELECT due_at FROM scheduled_jobs").fetchone()[0]
+        after = c.execute(
+            "SELECT due_at, base_delay_seconds, jitter_seconds, requested_at, state_activity FROM response_delay_decisions"
+        ).fetchone()
+    assert job_due == after[0]
+    assert datetime.fromisoformat(after[0]) >= now + timedelta(seconds=30)
+    assert after[1:] == before[1:]
+    reopened = Database(str(tmp_path / "kent.db"))
+    reopened.initialize()
+    with reopened.connect() as c:
+        assert (
+            c.execute("SELECT due_at FROM response_delay_decisions").fetchone()[0]
+            == after[0]
+        )
+
+
+def test_storyline_uses_configured_timezone_day_boundary(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    rules = StorylineRules(
+        1,
+        1,
+        {"bicycle_noise": StorylineTemplate(1, "история с велосипедом", ("a", "b"))},
+    )
+    svc = KentStorylineService(database, timezone="Asia/Tokyo", rules=rules)
+    svc.maintain(datetime(2026, 8, 5, 14, 30, tzinfo=UTC))  # 23:30 local
+    svc.maintain(datetime(2026, 8, 5, 14, 45, tzinfo=UTC))  # same local day
+    with database.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM kent_storylines").fetchone()[0] == 1
+        c.execute(
+            "UPDATE kent_storylines SET status='completed', completed_at=?",
+            ((datetime(2026, 8, 4, tzinfo=UTC)).isoformat(),),
+        )
+    svc.maintain(datetime(2026, 8, 5, 15, 30, tzinfo=UTC))  # next local day
+    with database.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM kent_storylines").fetchone()[0] == 2
+
+
+def test_kent_commands_and_dynamic_status_are_human_readable(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    sched = KentScheduleService(database)
+    state = KentStateService(database, sched)
+    service = IncomingMessageService(
+        database,
+        UserRepository(),
+        TelegramUpdateRepository(),
+        MessageRepository(),
+        ConversationBufferRepository(),
+        None,
+        state,
+        sched,
+    )
+    kent = service.kent_text()
+    today = service.kent_today_text()
+    assert not any(
+        token in kent + today
+        for token in ("working", "garage", "focused", "limited", "morning_routine")
+    )
+    status = service.status_text(ai_configured=False, model="m")
+    assert "Текущее занятие Кента:" in status and "unknown" not in status
+    assert "AI-модуль пока не подключён" not in START_MESSAGE
+    assert "разговорный модуль появится" not in HELP_MESSAGE
+
+
+def test_life_block_exact_budget_and_rendered_ids(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    sched = KentScheduleService(database)
+    state = KentStateService(database, sched)
+    selector = LifeContextSelector(limit=2, char_limit=180)
+    now = datetime(2026, 8, 5, tzinfo=UTC).isoformat()
+    with database.connect() as c:
+        uid = user(c, 55)
+        msg_id = msg(c, uid, "кент?", 550)
+        job = c.execute(
+            "INSERT INTO scheduled_jobs(user_id,job_type,due_at,payload_json,idempotency_key,created_at,updated_at) VALUES (?,'conversation',?,'{}','ctx',?,?)",
+            (uid, now, now, now),
+        ).lastrowid
+        assert job is not None
+        buf = c.execute(
+            "INSERT INTO conversation_buffers(user_id,first_message_at,last_message_at,scheduled_job_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+            (uid, now, now, job, now, now),
+        ).lastrowid
+        assert buf is not None
+        c.execute(
+            "INSERT INTO conversation_buffer_messages(buffer_id,message_id) VALUES (?,?)",
+            (buf, msg_id),
+        )
+        c.execute(
+            "INSERT INTO kent_events(event_type,event_key,occurred_at,disclose_after,event_text,importance,created_at) VALUES ('x','big',?,?,?,?,?)",
+            (now, now, "x" * 500, 9, now),
+        )
+        c.execute(
+            "INSERT INTO kent_events(event_type,event_key,occurred_at,disclose_after,event_text,importance,created_at) VALUES ('x','small',?,?,?,?,?)",
+            (now, now, "короткое событие", 8, now),
+        )
+        ctx = ContextBuilder(
+            load_canon(),
+            "persona",
+            "policy",
+            kent_state_service=state,
+            life_context_selector=selector,
+        ).build(c, user_id=uid, buffer_id=buf)
+    life_tail = ctx.instructions.split("Trusted Kent life state:", 1)[1]
+    assert (
+        len("Trusted Kent life state:" + life_tail.split("\nRelationship stage:", 1)[0])
+        <= 180
+    )
+    assert ctx.selected_life_event_ids == {2}
+
+
+def test_malformed_resource_validation_cases() -> None:
+    from kent.resources.life import _delay_rule, _validate_timeline
+
+    with pytest.raises(LifeConfigurationError):
+        _delay_rule({"base": 1, "jitter_min": 5, "jitter_max": 4}, "bad")
+    bad = (
+        ScheduleBlockRule(
+            "00:00",
+            "01:00",
+            ActivityChoice("working", "garage", "limited", "focused", 1),
+        ),
+        ScheduleBlockRule(
+            "02:00",
+            "00:00",
+            ActivityChoice("sleeping", "home", "unavailable", "calm", 1),
+        ),
+    )
+    with pytest.raises(LifeConfigurationError):
+        _validate_timeline(bad, "bad")
+    from kent.resources.life import _choice
+
+    with pytest.raises(LifeConfigurationError):
+        _choice(["unknown", "home", "available", "good", 1], "bad")

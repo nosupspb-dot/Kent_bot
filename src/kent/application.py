@@ -17,7 +17,6 @@ from kent.ai.versions import (
     STORYLINE_RULES_VERSION,
 )
 from kent.bot.adapter import create_telegram, run_polling
-from kent.bot.messages import status_message
 from kent.config import AppConfig
 from kent.db import Database
 from kent.repositories import (
@@ -86,7 +85,7 @@ async def run_async(config: AppConfig) -> None:
     schedule_service = KentScheduleService(database, config.kent_timezone)
     state_service = KentStateService(database, schedule_service)
     storyline_service = KentStorylineService(
-        database, config.life_active_storyline_limit
+        database, config.life_active_storyline_limit, timezone=config.kent_timezone
     )
     if config.kent_database_path != ":memory:":
         schedule_service.ensure_today_and_tomorrow(
@@ -139,22 +138,19 @@ async def run_async(config: AppConfig) -> None:
     bot, dispatcher = create_telegram(
         token,
         service,
-        status_text=status_message(
-            ai_configured=config.openai_api_key is not None,
-            model=config.openai_model,
-            canon_version=CANON_VERSION,
-            prompt_version=PERSONA_PROMPT_VERSION,
-            schema_version=RESPONSE_SCHEMA_VERSION,
-            memory_policy_version=MEMORY_POLICY_VERSION,
-            runtime_mode=config.kent_runtime_mode,
-            life_policy_version=LIFE_POLICY_VERSION,
-            schedule_rules_version=SCHEDULE_RULES_VERSION,
-            delay_rules_version=DELAY_RULES_VERSION,
-            storyline_rules_version=STORYLINE_RULES_VERSION,
-            kent_activity="unknown"
-            if config.kent_database_path == ":memory:"
-            else state_service.state_at().activity,
-        ),
+        status_text={
+            "ai_configured": config.openai_api_key is not None,
+            "model": config.openai_model,
+            "canon_version": CANON_VERSION,
+            "prompt_version": PERSONA_PROMPT_VERSION,
+            "schema_version": RESPONSE_SCHEMA_VERSION,
+            "memory_policy_version": MEMORY_POLICY_VERSION,
+            "runtime_mode": config.kent_runtime_mode,
+            "life_policy_version": LIFE_POLICY_VERSION,
+            "schedule_rules_version": SCHEDULE_RULES_VERSION,
+            "delay_rules_version": DELAY_RULES_VERSION,
+            "storyline_rules_version": STORYLINE_RULES_VERSION,
+        },
     )
     ai_client: OpenAIClient | None = None
     tasks: list[asyncio.Task[None]] = []

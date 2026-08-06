@@ -88,7 +88,9 @@ class KentStorylineService:
                 continue
             key = f"{typ}:{sid}:{idx}"
             text = template.steps[idx]
-            summary = self._progress_summary(str(typ), template.steps[: idx + 1])
+            summary = self._progress_summary(
+                template.summary_name, template.steps[: idx + 1]
+            )
             c.execute(
                 "INSERT OR IGNORE INTO kent_events(storyline_id,event_type,event_key,occurred_at,disclose_after,event_text,importance,created_at) VALUES (?,?,?,?,?,?,?,?)",
                 (
@@ -130,4 +132,4 @@ class KentStorylineService:
     @staticmethod
     def _progress_summary(storyline_type: str, steps: tuple[str, ...]) -> str:
         joined = " ".join(step.rstrip(".") for step in steps[-2:])
-        return f"У Кента продолжается история {storyline_type}: {joined}."
+        return f"У Кента продолжается {storyline_type}: {joined}."

@@ -16,6 +16,12 @@ from kent.repositories import (
 )
 from kent.services.kent_schedule_service import KentScheduleService
 from kent.services.kent_state_service import KentStateService
+from kent.services.life_presentation import (
+    activity_ru,
+    availability_ru,
+    location_ru,
+    mood_ru,
+)
 from kent.services.queue_service import ConversationBufferService
 
 
@@ -102,7 +108,7 @@ class IncomingMessageService:
         if self._kent_state_service is None:
             return "Жизнь Кента пока не настроена."
         state = self._kent_state_service.state_at()
-        return f"Сейчас Кент: {state.activity}; место — {state.location}; настроение — {state.mood}; доступность — {state.availability}."
+        return f"Сейчас Кент {activity_ru(state.activity)} {location_ru(state.location)}. Он {mood_ru(state.mood)} и {availability_ru(state.availability)}."
 
     def kent_today_text(self) -> str:
         if self._kent_schedule_service is None:
@@ -111,6 +117,32 @@ class IncomingMessageService:
 
         local_date = datetime.now(UTC).astimezone(self._kent_schedule_service.tz).date()
         return self._kent_schedule_service.day_summary(local_date)
+
+    def status_text(self, **kwargs: object) -> str:
+        try:
+            activity = (
+                activity_ru(self._kent_state_service.state_at().activity)
+                if self._kent_state_service
+                else "неизвестно"
+            )
+        except Exception:
+            activity = "неизвестно"
+        from kent.bot.messages import status_message
+
+        return status_message(
+            ai_configured=bool(kwargs.get("ai_configured", False)),
+            model=str(kwargs.get("model", "gpt-5-mini")),
+            canon_version=str(kwargs.get("canon_version", "1")),
+            prompt_version=str(kwargs.get("prompt_version", "1")),
+            schema_version=str(kwargs.get("schema_version", "1")),
+            memory_policy_version=str(kwargs.get("memory_policy_version", "1")),
+            runtime_mode=str(kwargs.get("runtime_mode", "fast_test")),
+            life_policy_version=str(kwargs.get("life_policy_version", "1")),
+            schedule_rules_version=str(kwargs.get("schedule_rules_version", "1")),
+            delay_rules_version=str(kwargs.get("delay_rules_version", "1")),
+            storyline_rules_version=str(kwargs.get("storyline_rules_version", "1")),
+            kent_activity=activity,
+        )
 
     def memory_text(self, telegram_user_id: int) -> str:
         now = datetime.now(UTC).isoformat()

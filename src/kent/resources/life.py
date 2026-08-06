@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from importlib.resources import files
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ACTIVITIES = frozenset(
     {
@@ -65,10 +67,13 @@ class ScheduleBlockRule:
 @dataclass(frozen=True, slots=True)
 class ScheduleRules:
     timezone: str
-    weekday_blocks: tuple[ScheduleBlockRule, ...]
+    weekday_fixed_blocks: tuple[ScheduleBlockRule, ...]
+    weekday_evening_start: str
     weekday_evenings: tuple[ActivityChoice, ...]
     weekday_bedtimes: tuple[str, ...]
-    weekend_blocks: tuple[ScheduleBlockRule, ...]
+    weekday_after_bedtime: ActivityChoice
+    weekend_fixed_blocks: tuple[ScheduleBlockRule, ...]
+    weekend_dynamic_slots: tuple[tuple[str, str], ...]
     weekend_days: tuple[ActivityChoice, ...]
     special_dates: dict[str, str]
 
@@ -90,6 +95,7 @@ class DelayRules:
 @dataclass(frozen=True, slots=True)
 class StorylineTemplate:
     priority: int
+    summary_name: str
     steps: tuple[str, ...]
 
 
@@ -169,33 +175,108 @@ def _block(values: Any, name: str) -> ScheduleBlockRule:
     )
 
 
+def _minutes(value: str) -> int:
+    h, m = map(int, value.split(":"))
+    return h * 60 + m
+
+
+def _validate_timeline(blocks: tuple[ScheduleBlockRule, ...], name: str) -> None:
+    if not blocks or blocks[0].start != "00:00" or blocks[-1].end != "00:00":
+        raise LifeConfigurationError(f"{name} must cover full local day")
+    previous = "00:00"
+    for index, block in enumerate(blocks):
+        if block.start != previous:
+            raise LifeConfigurationError(f"{name} has a gap or overlap")
+        if block.end != "00:00" and _minutes(block.end) <= _minutes(block.start):
+            raise LifeConfigurationError(f"{name} block order is invalid")
+        previous = block.end
+        if index < len(blocks) - 1 and previous == "00:00":
+            raise LifeConfigurationError(f"{name} ends before final block")
+
+
+def _slot(value: Any, name: str) -> tuple[str, str]:
+    row = _require_list(value, name)
+    if len(row) != 2:
+        raise LifeConfigurationError(f"{name} must contain start and end")
+    start = _time(row[0], name)
+    end = _time(row[1], name)
+    if end == "00:00" or _minutes(end) <= _minutes(start):
+        raise LifeConfigurationError(f"{name} slot order is invalid")
+    return start, end
+
+
 def load_schedule_rules() -> ScheduleRules:
     data = _require_mapping(
         _load_json_resource("kent_schedule_templates_v1.yaml"), "schedule"
     )
+    timezone = str(data.get("timezone") or "")
+    try:
+        ZoneInfo(timezone)
+    except ZoneInfoNotFoundError as exc:
+        raise LifeConfigurationError("schedule timezone is invalid") from exc
     special = _require_mapping(data.get("special_dates"), "special_dates")
+    for key, template in special.items():
+        try:
+            date.fromisoformat(str(key))
+        except ValueError as exc:
+            raise LifeConfigurationError("special date must be ISO date") from exc
+        if template not in {"weekday", "weekend", "special"}:
+            raise LifeConfigurationError("special date template is invalid")
+    evening_slot = _require_mapping(
+        data.get("weekday_evening_slot"), "weekday_evening_slot"
+    )
+    evening_start = _time(evening_slot.get("start"), "weekday_evening_slot.start")
+    weekday_fixed = tuple(
+        _block(v, "weekday_fixed_blocks")
+        for v in _require_list(data.get("weekday_fixed_blocks"), "weekday_fixed_blocks")
+    )
+    bedtimes = tuple(
+        _time(v, "weekday_bedtimes")
+        for v in _require_list(data.get("weekday_bedtimes"), "weekday_bedtimes")
+    )
+    weekday_evenings = tuple(
+        _choice(v, "weekday_evenings")
+        for v in _require_list(data.get("weekday_evenings"), "weekday_evenings")
+    )
+    after_bed = _choice(data.get("weekday_after_bedtime"), "weekday_after_bedtime")
+    for bedtime in bedtimes:
+        _validate_timeline(
+            weekday_fixed
+            + (ScheduleBlockRule(evening_start, bedtime, weekday_evenings[0]),)
+            + (ScheduleBlockRule(bedtime, "00:00", after_bed),),
+            "weekday",
+        )
+    weekend_fixed = tuple(
+        _block(v, "weekend_fixed_blocks")
+        for v in _require_list(data.get("weekend_fixed_blocks"), "weekend_fixed_blocks")
+    )
+    dynamic_slots = tuple(
+        _slot(v, "weekend_dynamic_slots")
+        for v in _require_list(
+            data.get("weekend_dynamic_slots"), "weekend_dynamic_slots"
+        )
+    )
+    weekend_days = tuple(
+        _choice(v, "weekend_days")
+        for v in _require_list(data.get("weekend_days"), "weekend_days")
+    )
+    dynamic_blocks = tuple(
+        ScheduleBlockRule(start, end, weekend_days[0]) for start, end in dynamic_slots
+    )
+    _validate_timeline(
+        tuple(sorted(weekend_fixed + dynamic_blocks, key=lambda b: _minutes(b.start))),
+        "weekend",
+    )
     return ScheduleRules(
-        timezone=str(data.get("timezone") or "Europe/Paris"),
-        weekday_blocks=tuple(
-            _block(v, "weekday_blocks")
-            for v in _require_list(data.get("weekday_blocks"), "weekday_blocks")
-        ),
-        weekday_evenings=tuple(
-            _choice(v, "weekday_evenings")
-            for v in _require_list(data.get("weekday_evenings"), "weekday_evenings")
-        ),
-        weekday_bedtimes=tuple(
-            _time(v, "weekday_bedtimes")
-            for v in _require_list(data.get("weekday_bedtimes"), "weekday_bedtimes")
-        ),
-        weekend_blocks=tuple(
-            _block(v, "weekend_blocks")
-            for v in _require_list(data.get("weekend_blocks"), "weekend_blocks")
-        ),
-        weekend_days=tuple(
-            _choice(v, "weekend_days")
-            for v in _require_list(data.get("weekend_days"), "weekend_days")
-        ),
+        timezone=timezone,
+        weekday_fixed_blocks=weekday_fixed,
+        weekday_evening_start=evening_start,
+        weekday_evenings=weekday_evenings,
+        weekday_bedtimes=bedtimes,
+        weekday_after_bedtime=after_bed,
+        weekend_fixed_blocks=weekend_fixed,
+        weekend_dynamic_slots=dynamic_slots,
+        weekend_days=weekend_days,
         special_dates={str(k): str(v) for k, v in special.items()},
     )
 
@@ -226,6 +307,12 @@ def load_delay_rules() -> DelayRules:
     data = _require_mapping(_load_json_resource("kent_delay_rules_v1.yaml"), "delay")
     prod = _require_mapping(data.get("production"), "production")
     fast = _require_mapping(data.get("fast_test"), "fast_test")
+    prod_keys = set(prod)
+    if prod_keys != ACTIVITIES:
+        raise LifeConfigurationError("production delay activities are incomplete")
+    fast_keys = set(fast)
+    if fast_keys != AVAILABILITIES:
+        raise LifeConfigurationError("fast_test availability rules are incomplete")
     return DelayRules(
         max_delay_seconds=_positive_int(
             data.get("max_delay_seconds"), "max_delay_seconds"
@@ -243,14 +330,23 @@ def load_storyline_rules() -> StorylineRules:
     storylines: dict[str, StorylineTemplate] = {}
     for key, value in raw.items():
         item = _require_mapping(value, f"storylines.{key}")
+        summary_name = str(item.get("summary_name") or "").strip()
+        if not summary_name:
+            raise LifeConfigurationError(
+                f"storylines.{key}.summary_name must not be empty"
+            )
         steps = tuple(
             str(s).strip()
             for s in _require_list(item.get("steps"), f"storylines.{key}.steps")
         )
-        if not all(steps):
-            raise LifeConfigurationError(f"storylines.{key}.steps must not be empty")
+        if len(steps) < 2 or not all(steps) or len(set(steps)) != len(steps):
+            raise LifeConfigurationError(
+                f"storylines.{key}.steps must contain unique non-empty steps"
+            )
         storylines[str(key)] = StorylineTemplate(
-            _positive_int(item.get("priority"), f"storylines.{key}.priority"), steps
+            _positive_int(item.get("priority"), f"storylines.{key}.priority"),
+            summary_name,
+            steps,
         )
     return StorylineRules(
         _positive_int(data.get("cooldown_days"), "cooldown_days"),

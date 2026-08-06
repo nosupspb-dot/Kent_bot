@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from kent.ai.versions import SCHEDULE_RULES_VERSION
 from kent.db import Database
 from kent.resources.life import ActivityChoice, ScheduleRules, load_schedule_rules
+from kent.services.life_presentation import activity_ru
 
 PARIS_TZ = "Europe/Paris"
 
@@ -153,7 +154,7 @@ class KentScheduleService:
             ),
             ("Сон", {"sleeping"}),
         ]:
-            found = [str(r[0]) for r in rows if str(r[0]) in acts]
+            found = [activity_ru(str(r[0])) for r in rows if str(r[0]) in acts]
             parts.append(
                 f"{label}: "
                 + (", ".join(dict.fromkeys(found)) if found else "спокойно")
@@ -195,39 +196,22 @@ class KentScheduleService:
             ]
             base = [
                 pack(rule.start, rule.end, rule.choice)
-                for rule in self._rules.weekday_blocks
+                for rule in self._rules.weekday_fixed_blocks
             ]
-            base.append(pack("18:15", bed, evening))
-            base.append(
-                pack(
-                    bed,
-                    "00:00",
-                    ActivityChoice("sleeping", "home", "unavailable", "calm", 35),
-                )
-            )
+            base.append(pack(self._rules.weekday_evening_start, bed, evening))
+            base.append(pack(bed, "00:00", self._rules.weekday_after_bedtime))
             return base
         day = self._rules.weekend_days[
             int(seed[:2], 16) % len(self._rules.weekend_days)
         ]
-        return (
-            [
-                pack(rule.start, rule.end, rule.choice)
-                for rule in self._rules.weekend_blocks[:2]
-            ]
-            + [
-                pack("10:00", "12:30", day),
-                pack(
-                    self._rules.weekend_blocks[2].start,
-                    self._rules.weekend_blocks[2].end,
-                    self._rules.weekend_blocks[2].choice,
-                ),
-                pack("14:00", "18:30", day),
-            ]
-            + [
-                pack(rule.start, rule.end, rule.choice)
-                for rule in self._rules.weekend_blocks[3:]
-            ]
-        )
+        fixed = [
+            pack(rule.start, rule.end, rule.choice)
+            for rule in self._rules.weekend_fixed_blocks
+        ]
+        dynamic = [
+            pack(start, end, day) for start, end in self._rules.weekend_dynamic_slots
+        ]
+        return sorted(fixed + dynamic, key=lambda item: item[3])
 
     @staticmethod
     def _seed(value: str) -> str:
