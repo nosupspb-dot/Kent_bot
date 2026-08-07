@@ -1,6 +1,7 @@
 """Strict local response contract shared with OpenAI Structured Outputs."""
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -111,8 +112,16 @@ RESPONSE_SCHEMA: dict[str, Any] = {
             "items": MEMORY_CANDIDATE_SCHEMA,
             "maxItems": MAX_MEMORY_CANDIDATES,
         },
-        "learning_observations": {"type": "array", "maxItems": 0},
-        "storyline_suggestions": {"type": "array", "maxItems": 0},
+        "learning_observations": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 0,
+        },
+        "storyline_suggestions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 0,
+        },
         "conversation_summary_delta": {
             "anyOf": [
                 {"type": "null"},
@@ -122,11 +131,32 @@ RESPONSE_SCHEMA: dict[str, Any] = {
         "safety_flags": {"type": "array", "items": {"type": "string"}},
     },
 }
+
+
+def _make_openai_response_schema() -> dict[str, Any]:
+    """Return the local contract without unsupported Structured Output keywords."""
+    schema = deepcopy(RESPONSE_SCHEMA)
+
+    def remove_unsupported_keywords(value: object) -> None:
+        if isinstance(value, dict):
+            for keyword in ("minLength", "maxLength", "uniqueItems"):
+                value.pop(keyword, None)
+            for child in value.values():
+                remove_unsupported_keywords(child)
+        elif isinstance(value, list):
+            for child in value:
+                remove_unsupported_keywords(child)
+
+    remove_unsupported_keywords(schema)
+    return schema
+
+
+OPENAI_RESPONSE_SCHEMA = _make_openai_response_schema()
 RESPONSE_FORMAT: dict[str, Any] = {
     "type": "json_schema",
     "name": "kent_dialogue_response_v3",
     "strict": True,
-    "schema": RESPONSE_SCHEMA,
+    "schema": OPENAI_RESPONSE_SCHEMA,
 }
 
 
@@ -334,6 +364,7 @@ __all__ = [
     "MemoryCandidate",
     "FALLBACK_REPLY",
     "MAX_REPLY_LENGTH",
+    "OPENAI_RESPONSE_SCHEMA",
     "RESPONSE_FORMAT",
     "RESPONSE_SCHEMA",
     "ResponseValidationError",
