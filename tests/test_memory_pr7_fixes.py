@@ -5,11 +5,15 @@ import asyncio
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from kent.ai import load_canon
 from kent.ai.response import MemoryCandidate
 from kent.db import Database
 from kent.repositories import AIGenerationRepository
+from kent.repositories.memory import MemoryBatch
 from kent.services.context_builder import ContextBuilder
 from kent.services.memory_candidate_validator import (
     MemoryCandidateValidator,
@@ -147,6 +151,89 @@ def test_actionable_batch_does_not_starve_behind_pending_outbox(tmp_path: Path) 
             ).fetchone()[0]
             == "committed"
         )
+
+
+@pytest.mark.parametrize("outbox_status", ["pending", "processing"])
+def test_memory_commit_waits_for_unfinished_outbox(
+    tmp_path: Path, outbox_status: str
+) -> None:
+    database = db(tmp_path)
+    with database.connect() as c:
+        uid = user(c)
+        outbox_id = outbox(c, uid, outbox_status, f"ob-{outbox_status}")
+        batch_id = batch(c, uid, generation(c, uid, 20), outbox_id)
+    worker = MemoryCommitWorker(database)
+
+    # Force selection to exercise the defensive status check even though the
+    # repository normally filters unfinished outbox messages.
+    with patch.object(
+        worker._memory,
+        "actionable_batches",
+        return_value=[MemoryBatch(batch_id, uid, 20, outbox_id, "pending")],
+    ):
+        assert asyncio.run(worker.process_once()) is False
+
+    with database.connect() as c:
+        assert (
+            c.execute(
+                "SELECT status FROM memory_batches WHERE id=?", (batch_id,)
+            ).fetchone()[0]
+            == "pending"
+        )
+
+
+def test_memory_commit_commits_batch_after_outbox_is_sent(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    with database.connect() as c:
+        uid = user(c)
+        outbox_id = outbox(c, uid, "sent", "ob-sent")
+        batch_id = batch(c, uid, generation(c, uid, 21), outbox_id)
+
+    assert asyncio.run(MemoryCommitWorker(database).process_once()) is True
+    with database.connect() as c:
+        assert (
+            c.execute(
+                "SELECT status FROM memory_batches WHERE id=?", (batch_id,)
+            ).fetchone()[0]
+            == "committed"
+        )
+
+
+def test_memory_commit_discards_batch_after_outbox_fails(tmp_path: Path) -> None:
+    database = db(tmp_path)
+    with database.connect() as c:
+        uid = user(c)
+        outbox_id = outbox(c, uid, "failed", "ob-failed")
+        batch_id = batch(c, uid, generation(c, uid, 22), outbox_id)
+
+    assert asyncio.run(MemoryCommitWorker(database).process_once()) is True
+    with database.connect() as c:
+        assert (
+            c.execute(
+                "SELECT status FROM memory_batches WHERE id=?", (batch_id,)
+            ).fetchone()[0]
+            == "discarded"
+        )
+
+
+def test_memory_commit_run_sleeps_instead_of_spinning_for_pending_outbox(
+    tmp_path: Path,
+) -> None:
+    database = db(tmp_path)
+    with database.connect() as c:
+        uid = user(c)
+        outbox_id = outbox(c, uid, "pending", "ob-pending-loop")
+        batch(c, uid, generation(c, uid, 23), outbox_id)
+    worker = MemoryCommitWorker(database, poll_interval=0.25)
+    sleep = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with (
+        patch("kent.workers.memory_commit_worker.asyncio.sleep", sleep),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        asyncio.run(worker.run())
+
+    sleep.assert_awaited_once_with(0.25)
 
 
 def test_memory_values_are_untrusted_input_not_instructions(tmp_path: Path) -> None:

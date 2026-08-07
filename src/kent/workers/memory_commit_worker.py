@@ -33,7 +33,7 @@ class MemoryCommitWorker:
                 self._discard(connection, batch.id, now)
                 return True
             if str(row[0]) != "sent":
-                return True
+                return False
             if not self._memory.enabled(connection, batch.user_id, now):
                 self._discard(connection, batch.id, now)
                 return True
