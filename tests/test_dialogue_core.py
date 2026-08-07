@@ -138,6 +138,47 @@ def test_schema_is_strict_and_validator_accepts_null_or_one_correction() -> None
     assert validate_response(response(correction=correction)).correction is not None
 
 
+def test_response_format_schema_is_openai_structured_output_compatible() -> None:
+    unsupported = {"minLength", "maxLength", "uniqueItems"}
+
+    def check_schema(value: object) -> None:
+        if isinstance(value, dict):
+            assert unsupported.isdisjoint(value)
+            if value.get("type") == "array":
+                assert "items" in value
+            for child in value.values():
+                check_schema(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_schema(child)
+
+    check_schema(RESPONSE_FORMAT["schema"])
+
+
+@pytest.mark.parametrize(
+    ("updates", "selected_fact_ids", "selected_life_event_ids"),
+    [
+        ({"reply_text": "x" * (MAX_REPLY_LENGTH + 1)}, None, None),
+        ({"used_memory_ids": [1, 1]}, {1}, None),
+        ({"used_life_event_ids": [1, 1]}, None, {1}),
+        ({"used_memory_ids": list(range(1, 8))}, set(range(1, 8)), None),
+        ({"used_life_event_ids": [1, 2, 3]}, None, {1, 2, 3}),
+        ({"memory_candidates": [{}] * 6}, None, None),
+    ],
+)
+def test_local_validator_retains_constraints_omitted_from_api_schema(
+    updates: dict[str, object],
+    selected_fact_ids: set[int] | None,
+    selected_life_event_ids: set[int] | None,
+) -> None:
+    with pytest.raises(ResponseValidationError):
+        validate_response(
+            response(**updates),
+            selected_fact_ids=selected_fact_ids,
+            selected_life_event_ids=selected_life_event_ids,
+        )
+
+
 @pytest.mark.parametrize(
     "raw",
     [

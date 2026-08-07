@@ -13,6 +13,7 @@ authors = [{ name = "Kent project contributors" }]
 dependencies = [
     "aiogram>=3.20,<4",
     "openai>=1.99,<3",
+    "tzdata",
 ]
 
 [project.optional-dependencies]
