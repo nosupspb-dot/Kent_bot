@@ -248,4 +248,19 @@ python -m pip install -e ".[dev]"
 pytest tests/test_kent_life.py
 ```
 
-Initiative messages, Learning Engine, voice, images, real weather, and real sports schedules are intentionally not implemented in this stage.
+Learning Engine, voice, images, real weather, and real sports schedules are intentionally not implemented in this stage.
+
+### Initiative Engine (Stage 6)
+
+Initiatives are planned locally without an OpenAI call and persist in `scheduled_jobs`
+and `initiatives`. `USER_TIMEZONE` controls the pilot user's sending window (default:
+`Europe/Moscow`); production slots are deterministic and limited to 09:00–21:30,
+two per day and six per rolling seven days, with a deterministic quiet day. A generic
+check-in is limited to one per seven days. An unanswered message suppresses another
+for 36 hours; two or more consecutive ignored messages suppress for 72 hours, and
+three disable generic check-ins until the user writes again.
+
+For a local demonstration set `KENT_RUNTIME_MODE=fast_test`, start the bot normally,
+and leave it idle. The planner keeps production limits and idempotency but makes the
+first eligible slot due in 1–3 minutes. Conversation and initiative workers claim only
+their own `job_type`.

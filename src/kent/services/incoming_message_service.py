@@ -1,4 +1,5 @@
 # ruff: noqa: E501
+# ruff: noqa: E501
 """Transactional persistence around Telegram update handling."""
 
 import sqlite3
@@ -93,6 +94,10 @@ class IncomingMessageService:
                         created_at=message.date.astimezone(UTC).isoformat(),
                     )
                     current = datetime.now(UTC)
+                    stamp = current.isoformat()
+                    connection.execute("""INSERT INTO initiative_user_state(user_id,ignored_streak,last_user_message_at,updated_at)
+                        VALUES (?,0,?,?) ON CONFLICT(user_id) DO UPDATE SET ignored_streak=0,suppress_until=NULL,last_user_message_at=excluded.last_user_message_at,updated_at=excluded.updated_at""", (user_id,stamp,stamp))
+                    connection.execute("UPDATE initiatives SET replied_at=?,updated_at=? WHERE user_id=? AND status='sent' AND replied_at IS NULL AND sent_at<?", (stamp,stamp,user_id,stamp))
                     if not message.text.lstrip().startswith("/"):
                         self._buffer_service.append_in_connection(
                             connection,

@@ -14,7 +14,7 @@ def load_prompts() -> tuple[str, str]:
     resources = files("kent.resources")
     return (
         resources.joinpath("persona_core_v1.txt").read_text("utf-8"),
-        resources.joinpath("dialogue_policy_v1.txt").read_text("utf-8"),
+        resources.joinpath("dialogue_policy_v2.txt").read_text("utf-8"),
     )
 
 
@@ -28,10 +28,19 @@ def load_life_resources() -> tuple[str, str, str, str]:
     )
 
 
+def load_initiative_policy() -> str:
+    return (
+        files("kent.resources")
+        .joinpath("initiative_policy_v1.txt")
+        .read_text("utf-8")
+    )
+
+
 __all__ = [
     "load_delay_rules",
     "load_life_policy",
     "load_life_resources",
+    "load_initiative_policy",
     "load_prompts",
     "load_schedule_rules",
     "load_storyline_rules",

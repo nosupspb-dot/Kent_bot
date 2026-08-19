@@ -141,7 +141,9 @@ class ScheduledJobService:
         self._jobs = jobs
         self._lease_duration = lease_duration
 
-    def claim_due(self, now: datetime | None = None) -> QueueItem | None:
+    def claim_due(
+        self, now: datetime | None = None, *, job_type: str = "conversation"
+    ) -> QueueItem | None:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -149,6 +151,7 @@ class ScheduledJobService:
                 connection,
                 now=current.isoformat(),
                 stale_before=(current - self._lease_duration).isoformat(),
+                job_type=job_type,
             )
 
     def finish(self, job_id: int, now: datetime | None = None) -> None:

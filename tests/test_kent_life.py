@@ -648,7 +648,7 @@ def test_life_block_exact_budget_and_rendered_ids(tmp_path: Path) -> None:
     database = db(tmp_path)
     sched = KentScheduleService(database)
     state = KentStateService(database, sched)
-    selector = LifeContextSelector(limit=2, char_limit=180)
+    selector = LifeContextSelector(limit=2, char_limit=180, max_age_hours=100000)
     now = datetime(2026, 8, 5, tzinfo=UTC).isoformat()
     with database.connect() as c:
         uid = user(c, 55)

@@ -69,7 +69,7 @@ def test_doctor_applies_every_migration(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM schema_migrations"
         ).fetchone()
     assert applied is not None
-    assert applied[0] == 6
+    assert applied[0] == 7
 
 
 def test_doctor_checks_packaged_resources(tmp_path: Path) -> None:
