@@ -13,6 +13,26 @@ from kent.services.context_builder import DialogueContext, DialogueMessage
 from kent.services.initiative_engine import InitiativeCandidate, InitiativeEngine
 
 
+def _conversation_suppression_window(runtime_mode: str) -> timedelta:
+    """Return how long an inbound message suppresses a scheduled initiative."""
+    if runtime_mode == "production":
+        return timedelta(hours=5)
+    if runtime_mode == "fast_test":
+        return timedelta(seconds=60)
+    return timedelta(0)
+
+
+def _has_recent_inbound(
+    last_inbound: str | None, current: datetime, runtime_mode: str
+) -> bool:
+    if last_inbound is None:
+        return False
+    threshold = _conversation_suppression_window(runtime_mode)
+    return threshold > timedelta(0) and (
+        current - datetime.fromisoformat(last_inbound) < threshold
+    )
+
+
 class InitiativeWorker:
     def __init__(self, database: Database, ai_client: OpenAIClient, engine: InitiativeEngine, initiative_policy: str, canon_text: str, *, poll_interval: float = 1.0) -> None:
         self.database, self.ai, self.engine = database, ai_client, engine
@@ -51,7 +71,11 @@ class InitiativeWorker:
                 candidate = self.engine.candidate(connection, job.user_id, current)
                 if candidate.reason_type != reason_type or candidate.reference_id != reference_id:
                     candidate = InitiativeCandidate(reason_type, int(reference_id) if reference_id is not None else None, "A previously selected valid relationship or life context")
-                if (last_inbound and current - datetime.fromisoformat(str(last_inbound)) < timedelta(hours=5)) or not self.engine.allowed(connection, job.user_id, current, candidate):
+                if _has_recent_inbound(
+                    str(last_inbound) if last_inbound else None,
+                    current,
+                    self.engine.runtime_mode,
+                ) or not self.engine.allowed(connection, job.user_id, current, candidate):
                     connection.execute("UPDATE initiatives SET status='cancelled',updated_at=? WHERE id=?", (current.isoformat(),initiative_id))
                     ScheduledJobRepository().finish(connection, job_id=job.id, now=current.isoformat())
                     return True

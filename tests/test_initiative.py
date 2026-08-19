@@ -10,6 +10,7 @@ from kent.repositories import ScheduledJobRepository
 from kent.services import ScheduledJobService
 from kent.services.initiative_engine import InitiativeCandidate, InitiativeEngine
 from kent.workers.initiative_planner_worker import InitiativePlannerWorker
+from kent.workers.initiative_worker import _has_recent_inbound
 
 
 def setup(tmp_path: Path) -> tuple[Database, int]:
@@ -103,3 +104,27 @@ def test_dialogue_policy_forbids_unsolicited_spelling_correction() -> None:
     policy = (Path(__file__).parents[1] / "src/kent/resources/dialogue_policy_v2.txt").read_text()
     assert "Никогда сам не указывай на орфографические ошибки" in policy
     assert "только по прямой просьбе пользователя" in policy
+
+
+def test_production_cancels_initiative_after_inbound_one_hour_ago() -> None:
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+
+    assert _has_recent_inbound(
+        (now - timedelta(hours=1)).isoformat(), now, "production"
+    )
+
+
+def test_fast_test_allows_initiative_after_inbound_two_minutes_ago() -> None:
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+
+    assert not _has_recent_inbound(
+        (now - timedelta(minutes=2)).isoformat(), now, "fast_test"
+    )
+
+
+def test_fast_test_cancels_initiative_after_inbound_thirty_seconds_ago() -> None:
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+
+    assert _has_recent_inbound(
+        (now - timedelta(seconds=30)).isoformat(), now, "fast_test"
+    )
