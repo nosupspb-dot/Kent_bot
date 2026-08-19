@@ -57,6 +57,8 @@ class AppConfig:
     summary_context_limit: int = _DEFAULT_SUMMARY_CONTEXT_LIMIT
     kent_runtime_mode: str = _DEFAULT_KENT_RUNTIME_MODE
     kent_timezone: str = _DEFAULT_KENT_TIMEZONE
+    user_timezone: str = "Europe/Moscow"
+    initiative_planner_interval_seconds: int = 900
     life_maintenance_interval_seconds: int = 60
     life_plan_days_ahead: int = 2
     life_event_context_limit: int = 2
@@ -156,6 +158,10 @@ class AppConfig:
             "KENT_RUNTIME_MODE", _DEFAULT_KENT_RUNTIME_MODE
         ).strip()
         kent_timezone = values.get("KENT_TIMEZONE", _DEFAULT_KENT_TIMEZONE).strip()
+        user_timezone = values.get("USER_TIMEZONE", "Europe/Moscow").strip()
+        initiative_planner_interval_seconds = int(
+            values.get("INITIATIVE_PLANNER_INTERVAL_SECONDS", "900")
+        )
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
         if openai_api_key is not None:
@@ -182,6 +188,12 @@ class AppConfig:
             ZoneInfo(kent_timezone)
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Invalid KENT_TIMEZONE {kent_timezone!r}") from exc
+        try:
+            ZoneInfo(user_timezone)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Invalid USER_TIMEZONE {user_timezone!r}") from exc
+        if initiative_planner_interval_seconds < 60:
+            raise ValueError("INITIATIVE_PLANNER_INTERVAL_SECONDS must be at least 60")
         if (
             min(
                 life_maintenance_interval_seconds,
@@ -245,6 +257,8 @@ class AppConfig:
             summary_context_limit=summary_context_limit,
             kent_runtime_mode=kent_runtime_mode,
             kent_timezone=kent_timezone,
+            user_timezone=user_timezone,
+            initiative_planner_interval_seconds=initiative_planner_interval_seconds,
             life_maintenance_interval_seconds=life_maintenance_interval_seconds,
             life_plan_days_ahead=life_plan_days_ahead,
             life_event_context_limit=life_event_context_limit,

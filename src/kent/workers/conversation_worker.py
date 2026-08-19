@@ -60,7 +60,7 @@ class ConversationWorker:
 
     async def process_once(self, now: datetime | None = None) -> bool:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
-        job = self._jobs.claim_due(current)
+        job = self._jobs.claim_due(current, job_type="conversation")
         if job is None:
             return False
         try:

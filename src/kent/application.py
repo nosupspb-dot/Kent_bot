@@ -9,6 +9,7 @@ from kent.ai import OpenAIClient, load_canon
 from kent.ai.versions import (
     CANON_VERSION,
     DELAY_RULES_VERSION,
+    INITIATIVE_POLICY_VERSION,
     LIFE_POLICY_VERSION,
     MEMORY_POLICY_VERSION,
     PERSONA_PROMPT_VERSION,
@@ -25,9 +26,10 @@ from kent.repositories import (
     TelegramUpdateRepository,
     UserRepository,
 )
-from kent.resources.loader import load_prompts
+from kent.resources.loader import load_initiative_policy, load_prompts
 from kent.services import ConversationBufferService, IncomingMessageService
 from kent.services.context_builder import ContextBuilder
+from kent.services.initiative_engine import InitiativeEngine
 from kent.services.kent_schedule_service import KentScheduleService
 from kent.services.kent_state_service import KentStateService
 from kent.services.kent_storyline_service import KentStorylineService
@@ -38,6 +40,8 @@ from kent.services.response_delay_planner import ResponseDelayPlanner
 from kent.services.urgency_classifier import UrgencyClassifier
 from kent.workers import (
     ConversationWorker,
+    InitiativePlannerWorker,
+    InitiativeWorker,
     LifeDisclosureWorker,
     LifeMaintenanceWorker,
     MemoryCommitWorker,
@@ -75,6 +79,8 @@ async def run_async(config: AppConfig) -> None:
     database.initialize()
     canon = load_canon()
     persona, policy = load_prompts()
+    initiative_policy = load_initiative_policy()
+    initiative_engine = InitiativeEngine(config.user_timezone, config.kent_runtime_mode)
     memory_selector = MemorySelector(
         fact_limit=config.memory_fact_limit,
         loop_limit=config.memory_loop_limit,
@@ -150,6 +156,7 @@ async def run_async(config: AppConfig) -> None:
             "schedule_rules_version": SCHEDULE_RULES_VERSION,
             "delay_rules_version": DELAY_RULES_VERSION,
             "storyline_rules_version": STORYLINE_RULES_VERSION,
+            "initiative_policy_version": INITIATIVE_POLICY_VERSION,
         },
     )
     ai_client: OpenAIClient | None = None
@@ -175,6 +182,34 @@ async def run_async(config: AppConfig) -> None:
                     name="conversation-worker",
                 )
             )
+            tasks.append(
+                asyncio.create_task(
+                    _supervise_worker(
+                        "initiative-worker",
+                        lambda: InitiativeWorker(
+                            database,
+                            ai_client,
+                            initiative_engine,
+                            initiative_policy,
+                            canon.compact(),
+                        ).run(),
+                    ),
+                    name="initiative-worker",
+                )
+            )
+        tasks.append(
+            asyncio.create_task(
+                _supervise_worker(
+                    "initiative-planner-worker",
+                    lambda: InitiativePlannerWorker(
+                        database,
+                        initiative_engine,
+                        interval_seconds=config.initiative_planner_interval_seconds,
+                    ).run(),
+                ),
+                name="initiative-planner-worker",
+            )
+        )
         tasks.append(
             asyncio.create_task(
                 _supervise_worker(

@@ -100,14 +100,19 @@ class ScheduledJobRepository:
     """Claim due work atomically and apply bounded retry transitions."""
 
     def claim_due(
-        self, connection: sqlite3.Connection, *, now: str, stale_before: str
+        self,
+        connection: sqlite3.Connection,
+        *,
+        now: str,
+        stale_before: str,
+        job_type: str = "conversation",
     ) -> QueueItem | None:
         connection.execute(
             """UPDATE scheduled_jobs
             SET status = 'failed', locked_at = NULL, updated_at = ?
-            WHERE status = 'processing' AND locked_at <= ?
+            WHERE status = 'processing' AND locked_at <= ? AND job_type = ?
                 AND attempts >= max_attempts""",
-            (now, stale_before),
+            (now, stale_before, job_type),
         )
         connection.execute(
             """UPDATE conversation_buffers SET state = 'failed', updated_at = ?
@@ -119,12 +124,12 @@ class ScheduledJobRepository:
             """UPDATE scheduled_jobs SET status = 'processing', locked_at = ?,
                 attempts = attempts + 1, updated_at = ?
             WHERE id = (SELECT id FROM scheduled_jobs
-                WHERE attempts < max_attempts AND (
+                WHERE job_type = ? AND attempts < max_attempts AND (
                     (status = 'pending' AND due_at <= ?)
                     OR (status = 'processing' AND locked_at <= ?)
                 ) ORDER BY due_at, id LIMIT 1)
             RETURNING id, user_id, payload_json, attempts""",
-            (now, now, now, stale_before),
+            (now, now, job_type, now, stale_before),
         ).fetchone()
         if row is not None:
             connection.execute(
