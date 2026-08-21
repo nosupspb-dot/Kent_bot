@@ -228,6 +228,7 @@ data/*.db-wal
 logs/
 backups/
 data/
+data/voice/
 *.db-wal
 *.db-shm
 *.sqlite-wal

@@ -28,6 +28,8 @@ _DEFAULT_SUMMARY_CONTEXT_LIMIT = 2
 _DEFAULT_KENT_RUNTIME_MODE = "fast_test"
 _DEFAULT_KENT_TIMEZONE = "Europe/Paris"
 _VALID_LOG_LEVELS = frozenset(logging.getLevelNamesMapping())
+_DEFAULT_TTS_MODEL = "gpt-4o-mini-tts"
+_DEFAULT_TTS_VOICE = "cedar"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,13 @@ class AppConfig:
     life_event_max_age_hours: int = 168
     life_context_char_limit: int = 1000
     buffer_quiet_seconds: int = 2
+    kent_tts_enabled: bool = False
+    kent_tts_model: str = _DEFAULT_TTS_MODEL
+    kent_tts_voice: str = _DEFAULT_TTS_VOICE
+    kent_tts_format: str = "opus"
+    kent_voice_mode: str = "auto"
+    kent_voice_max_characters: int = 600
+    kent_voice_directory: str = "data/voice"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -162,6 +171,18 @@ class AppConfig:
         initiative_planner_interval_seconds = int(
             values.get("INITIATIVE_PLANNER_INTERVAL_SECONDS", "900")
         )
+        kent_tts_enabled = values.get("KENT_TTS_ENABLED", "false").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        kent_tts_model = values.get("KENT_TTS_MODEL", _DEFAULT_TTS_MODEL).strip()
+        kent_tts_voice = values.get("KENT_TTS_VOICE", _DEFAULT_TTS_VOICE).strip()
+        kent_tts_format = values.get("KENT_TTS_FORMAT", "opus").strip().lower()
+        kent_voice_mode = values.get("KENT_VOICE_MODE", "auto").strip().lower()
+        kent_voice_max_characters = int(values.get("KENT_VOICE_MAX_CHARACTERS", "600"))
+        kent_voice_directory = values.get("KENT_VOICE_DIRECTORY", "data/voice").strip()
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
         if openai_api_key is not None:
@@ -194,6 +215,17 @@ class AppConfig:
             raise ValueError(f"Invalid USER_TIMEZONE {user_timezone!r}") from exc
         if initiative_planner_interval_seconds < 60:
             raise ValueError("INITIATIVE_PLANNER_INTERVAL_SECONDS must be at least 60")
+        if kent_voice_mode not in {"off", "auto", "always"}:
+            raise ValueError("Invalid KENT_VOICE_MODE; expected off, auto, or always")
+        if kent_tts_format != "opus":
+            raise ValueError("Voice v1 requires KENT_TTS_FORMAT=opus")
+        if (
+            not kent_tts_model
+            or not kent_tts_voice
+            or not kent_voice_directory
+            or kent_voice_max_characters < 1
+        ):
+            raise ValueError("TTS settings must be non-empty and voice limit positive")
         if (
             min(
                 life_maintenance_interval_seconds,
@@ -266,6 +298,13 @@ class AppConfig:
             life_event_max_age_hours=life_event_max_age_hours,
             life_context_char_limit=life_context_char_limit,
             buffer_quiet_seconds=buffer_quiet_seconds,
+            kent_tts_enabled=kent_tts_enabled,
+            kent_tts_model=kent_tts_model,
+            kent_tts_voice=kent_tts_voice,
+            kent_tts_format=kent_tts_format,
+            kent_voice_mode=kent_voice_mode,
+            kent_voice_max_characters=kent_voice_max_characters,
+            kent_voice_directory=kent_voice_directory,
         )
 
     def require_telegram_bot_token(self) -> str:

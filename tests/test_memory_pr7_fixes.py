@@ -616,6 +616,7 @@ def test_bracketed_memory_ids_are_rejected_but_formula_one_is_allowed() -> None:
         return json.dumps(
             {
                 "reply_text": reply,
+                "delivery_mode": "text",
                 "reply_language": "mixed",
                 "correction": None,
                 "used_memory_ids": [],

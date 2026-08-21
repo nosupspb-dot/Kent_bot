@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Consume due conversation jobs and generate durable validated replies."""
 
 import asyncio
@@ -21,6 +22,7 @@ from kent.services.memory_candidate_validator import (
     MemoryCandidateValidator,
     MemoryPrivacyPolicy,
 )
+from kent.services.voice import enqueue_voice_generation, wants_voice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +46,12 @@ class ConversationWorker:
         memory_validator: MemoryCandidateValidator | None = None,
         summary_max_characters: int = 800,
         poll_interval: float = 0.5,
+        tts_enabled: bool = False,
+        voice_mode: str = "off",
+        voice_max_characters: int = 600,
+        tts_model: str = "gpt-4o-mini-tts",
+        tts_voice: str = "cedar",
+        tts_format: str = "opus",
     ) -> None:
         self._database = database
         self._ai_client = ai_client
@@ -57,6 +65,13 @@ class ConversationWorker:
         self._memory_validator = memory_validator or MemoryCandidateValidator()
         self._summary_max_characters = summary_max_characters
         self._summary_privacy = MemoryPrivacyPolicy(summary_max_characters)
+        self._tts_enabled, self._voice_mode = tts_enabled, voice_mode
+        self._voice_max_characters = voice_max_characters
+        self._tts_model, self._tts_voice, self._tts_format = (
+            tts_model,
+            tts_voice,
+            tts_format,
+        )
 
     async def process_once(self, now: datetime | None = None) -> bool:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -179,13 +194,45 @@ class ConversationWorker:
                         generation_id=generation_id,
                         used_event_ids=result.used_life_event_ids,
                     )
-                outbox_id = self._outbox.enqueue(
-                    connection,
-                    user_id=job.user_id,
+                voice = not fallback_used and wants_voice(
+                    result.delivery_mode,
+                    enabled=self._tts_enabled,
+                    mode=self._voice_mode,
                     text=reply,
-                    idempotency_key=f"ai-job:{job.id}",
-                    now=completed_at,
+                    limit=self._voice_max_characters,
                 )
+                if voice:
+                    enqueue_voice_generation(
+                        connection,
+                        user_id=job.user_id,
+                        source_type="conversation",
+                        source_id=job.id,
+                        transcript=reply,
+                        model=self._tts_model,
+                        voice=self._tts_voice,
+                        audio_format=self._tts_format,
+                        now=completed_at,
+                    )
+                    # Memory/disclosure commits follow the actual voice outbox later.
+                    outbox_id = self._outbox.enqueue(
+                        connection,
+                        user_id=job.user_id,
+                        text="Голос Кента синтезирован ИИ.",
+                        idempotency_key=f"voice-disclosure:{job.user_id}",
+                        now=completed_at,
+                    )
+                    connection.execute(
+                        "INSERT INTO voice_user_state(user_id,disclosure_sent,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET disclosure_sent=1,updated_at=excluded.updated_at",
+                        (job.user_id, completed_at),
+                    )
+                else:
+                    outbox_id = self._outbox.enqueue(
+                        connection,
+                        user_id=job.user_id,
+                        text=reply,
+                        idempotency_key=f"ai-job:{job.id}",
+                        now=completed_at,
+                    )
                 if not fallback_used:
                     self._generations.reserve_disclosures(
                         connection,
