@@ -13,6 +13,7 @@ FALLBACK_REPLY = (
     "Не получилось нормально сформулировать ответ. Напиши ещё раз, пожалуйста."
 )
 ReplyLanguage = Literal["russian", "french", "mixed"]
+DeliveryMode = Literal["text", "voice"]
 CandidateType = Literal["fact", "shared_topic", "open_loop", "resolve_open_loop"]
 PrivacyLevel = Literal["ordinary", "sensitive", "forbidden"]
 ALLOWED_FACT_KINDS = frozenset(
@@ -81,6 +82,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "required": [
         "reply_text",
+        "delivery_mode",
         "reply_language",
         "correction",
         "used_memory_ids",
@@ -93,6 +95,7 @@ RESPONSE_SCHEMA: dict[str, Any] = {
     ],
     "properties": {
         "reply_text": {"type": "string", "minLength": 1, "maxLength": MAX_REPLY_LENGTH},
+        "delivery_mode": {"type": "string", "enum": ["text", "voice"]},
         "reply_language": {"type": "string", "enum": ["russian", "french", "mixed"]},
         "correction": {"anyOf": [{"type": "null"}, CORRECTION_SCHEMA]},
         "used_memory_ids": {
@@ -154,7 +157,7 @@ def _make_openai_response_schema() -> dict[str, Any]:
 OPENAI_RESPONSE_SCHEMA = _make_openai_response_schema()
 RESPONSE_FORMAT: dict[str, Any] = {
     "type": "json_schema",
-    "name": "kent_dialogue_response_v3",
+    "name": "kent_dialogue_response_v4",
     "strict": True,
     "schema": OPENAI_RESPONSE_SCHEMA,
 }
@@ -187,6 +190,7 @@ class MemoryCandidate:
 @dataclass(frozen=True, slots=True)
 class DialogueResult:
     reply_text: str
+    delivery_mode: DeliveryMode
     reply_language: ReplyLanguage
     correction: Correction | None
     used_memory_ids: tuple[int, ...]
@@ -276,6 +280,9 @@ def validate_response(
     if not isinstance(value, dict) or set(value) != expected:
         raise ResponseValidationError("invalid_structure")
     reply = _nonempty(value["reply_text"], "reply_text", MAX_REPLY_LENGTH)
+    delivery_mode = value["delivery_mode"]
+    if delivery_mode not in ("text", "voice"):
+        raise ResponseValidationError("invalid_delivery_mode")
     language = value["reply_language"]
     if language not in ("russian", "french", "mixed"):
         raise ResponseValidationError("invalid_reply_language")
@@ -348,6 +355,7 @@ def validate_response(
         raise ResponseValidationError("technical_id_disclosure")
     return DialogueResult(
         reply,
+        delivery_mode,
         language,
         correction,
         tuple(used),

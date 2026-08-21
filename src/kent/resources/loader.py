@@ -30,9 +30,13 @@ def load_life_resources() -> tuple[str, str, str, str]:
 
 def load_initiative_policy() -> str:
     return (
-        files("kent.resources")
-        .joinpath("initiative_policy_v1.txt")
-        .read_text("utf-8")
+        files("kent.resources").joinpath("initiative_policy_v1.txt").read_text("utf-8")
+    )
+
+
+def load_voice_policy() -> str:
+    return (
+        files("kent.resources").joinpath("kent_voice_policy_v1.txt").read_text("utf-8")
     )
 
 
@@ -42,6 +46,7 @@ __all__ = [
     "load_life_resources",
     "load_initiative_policy",
     "load_prompts",
+    "load_voice_policy",
     "load_schedule_rules",
     "load_storyline_rules",
 ]

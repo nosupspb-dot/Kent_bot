@@ -12,6 +12,8 @@ class QueueItem:
     user_id: int
     payload: str
     attempts: int
+    delivery_type: str = "text"
+    asset_path: str | None = None
 
 
 class ConversationBufferRepository:
@@ -195,12 +197,24 @@ class OutboxRepository:
         idempotency_key: str,
         now: str,
         reply_to_message_id: int | None = None,
+        delivery_type: str = "text",
+        asset_path: str | None = None,
     ) -> int:
         connection.execute(
             """INSERT INTO outbox_messages(user_id, text, reply_to_message_id,
-            idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+            idempotency_key, created_at, updated_at, delivery_type, asset_path)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(idempotency_key) DO NOTHING""",
-            (user_id, text, reply_to_message_id, idempotency_key, now, now),
+            (
+                user_id,
+                text,
+                reply_to_message_id,
+                idempotency_key,
+                now,
+                now,
+                delivery_type,
+                asset_path,
+            ),
         )
         row = connection.execute(
             "SELECT id FROM outbox_messages WHERE idempotency_key = ?",
@@ -231,13 +245,20 @@ class OutboxRepository:
                         next_attempt_at IS NULL OR next_attempt_at <= ?))
                     OR (status = 'processing' AND locked_at <= ?)
                 ) ORDER BY created_at, id LIMIT 1)
-            RETURNING id, user_id, text, attempts""",
+            RETURNING id, user_id, text, attempts, delivery_type, asset_path""",
             (now, now, now, stale_before),
         ).fetchone()
         return (
             None
             if row is None
-            else QueueItem(int(row[0]), int(row[1]), str(row[2]), int(row[3]))
+            else QueueItem(
+                int(row[0]),
+                int(row[1]),
+                str(row[2]),
+                int(row[3]),
+                str(row[4]),
+                None if row[5] is None else str(row[5]),
+            )
         )
 
     def sent(

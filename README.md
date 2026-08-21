@@ -248,7 +248,19 @@ python -m pip install -e ".[dev]"
 pytest tests/test_kent_life.py
 ```
 
-Learning Engine, voice, images, real weather, and real sports schedules are intentionally not implemented in this stage.
+Learning Engine, images, real weather, and real sports schedules are intentionally not implemented in this stage.
+
+### Outbound voice fast test
+
+Voice uses the existing OpenAI key and sends an OPUS asset with Telegram's native
+voice bubble. With `TELEGRAM_BOT_TOKEN` and `OPENAI_API_KEY` already exported, run:
+
+```bash
+KENT_TTS_ENABLED=true KENT_VOICE_MODE=always KENT_TTS_MODEL=gpt-4o-mini-tts KENT_TTS_VOICE=cedar KENT_TTS_FORMAT=opus python -m kent
+```
+
+Send a short ordinary message. After confirming the voice bubble, stop the process
+and restart with `KENT_VOICE_MODE=auto`. Offline commands remain text-only.
 
 ### Initiative Engine (Stage 6)
 

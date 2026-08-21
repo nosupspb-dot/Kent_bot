@@ -71,6 +71,7 @@ def valid(event_ids: list[int] | None = None) -> str:
     return json.dumps(
         {
             "reply_text": "Oui Formula 1 !",
+            "delivery_mode": "text",
             "reply_language": "mixed",
             "correction": None,
             "used_memory_ids": [],

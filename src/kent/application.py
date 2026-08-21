@@ -16,6 +16,7 @@ from kent.ai.versions import (
     RESPONSE_SCHEMA_VERSION,
     SCHEDULE_RULES_VERSION,
     STORYLINE_RULES_VERSION,
+    VOICE_POLICY_VERSION,
 )
 from kent.bot.adapter import create_telegram, run_polling
 from kent.config import AppConfig
@@ -26,7 +27,11 @@ from kent.repositories import (
     TelegramUpdateRepository,
     UserRepository,
 )
-from kent.resources.loader import load_initiative_policy, load_prompts
+from kent.resources.loader import (
+    load_initiative_policy,
+    load_prompts,
+    load_voice_policy,
+)
 from kent.services import ConversationBufferService, IncomingMessageService
 from kent.services.context_builder import ContextBuilder
 from kent.services.initiative_engine import InitiativeEngine
@@ -37,6 +42,7 @@ from kent.services.life_context_selector import LifeContextSelector
 from kent.services.memory_candidate_validator import MemoryCandidateValidator
 from kent.services.memory_selector import MemorySelector
 from kent.services.response_delay_planner import ResponseDelayPlanner
+from kent.services.tts import OpenAITTSProvider
 from kent.services.urgency_classifier import UrgencyClassifier
 from kent.workers import (
     ConversationWorker,
@@ -46,6 +52,7 @@ from kent.workers import (
     LifeMaintenanceWorker,
     MemoryCommitWorker,
     OutboxWorker,
+    VoiceSynthesisWorker,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,6 +87,15 @@ async def run_async(config: AppConfig) -> None:
     canon = load_canon()
     persona, policy = load_prompts()
     initiative_policy = load_initiative_policy()
+    voice_policy = load_voice_policy()
+    if config.kent_tts_enabled and config.kent_voice_mode != "off":
+        policy += (
+            "\n\n"
+            + voice_policy
+            + "\nReturn delivery_mode=voice only for short, natural audio or "
+            "pronunciation; otherwise text."
+        )
+        initiative_policy += "\n\nVoice initiatives must be rare. " + voice_policy
     initiative_engine = InitiativeEngine(config.user_timezone, config.kent_runtime_mode)
     memory_selector = MemorySelector(
         fact_limit=config.memory_fact_limit,
@@ -157,9 +173,11 @@ async def run_async(config: AppConfig) -> None:
             "delay_rules_version": DELAY_RULES_VERSION,
             "storyline_rules_version": STORYLINE_RULES_VERSION,
             "initiative_policy_version": INITIATIVE_POLICY_VERSION,
+            "voice_policy_version": VOICE_POLICY_VERSION,
         },
     )
     ai_client: OpenAIClient | None = None
+    tts_provider: OpenAITTSProvider | None = None
     tasks: list[asyncio.Task[None]] = []
     try:
         if config.openai_api_key is not None:
@@ -177,6 +195,12 @@ async def run_async(config: AppConfig) -> None:
                             context_builder=context_builder,
                             memory_validator=memory_validator,
                             summary_max_characters=config.summary_max_characters,
+                            tts_enabled=config.kent_tts_enabled,
+                            voice_mode=config.kent_voice_mode,
+                            voice_max_characters=config.kent_voice_max_characters,
+                            tts_model=config.kent_tts_model,
+                            tts_voice=config.kent_tts_voice,
+                            tts_format=config.kent_tts_format,
                         ).run(),
                     ),
                     name="conversation-worker",
@@ -192,11 +216,36 @@ async def run_async(config: AppConfig) -> None:
                             initiative_engine,
                             initiative_policy,
                             canon.compact(),
+                            tts_enabled=config.kent_tts_enabled,
+                            voice_mode=config.kent_voice_mode,
+                            voice_max_characters=config.kent_voice_max_characters,
+                            tts_model=config.kent_tts_model,
+                            tts_voice=config.kent_tts_voice,
+                            tts_format=config.kent_tts_format,
                         ).run(),
                     ),
                     name="initiative-worker",
                 )
             )
+            if config.kent_tts_enabled and config.kent_voice_mode != "off":
+                tts_provider = OpenAITTSProvider(
+                    config.require_openai_api_key(),
+                    config.kent_tts_model,
+                    config.kent_tts_voice,
+                    config.kent_tts_format,
+                    voice_policy,
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        _supervise_worker(
+                            "voice-synthesis-worker",
+                            lambda: VoiceSynthesisWorker(
+                                database, tts_provider, config.kent_voice_directory
+                            ).run(),
+                        ),
+                        name="voice-synthesis-worker",
+                    )
+                )
         tasks.append(
             asyncio.create_task(
                 _supervise_worker(
@@ -258,6 +307,8 @@ async def run_async(config: AppConfig) -> None:
             await asyncio.gather(*tasks, return_exceptions=True)
         if ai_client is not None:
             await ai_client.close()
+        if tts_provider is not None:
+            await tts_provider.close()
 
 
 def run(config: AppConfig) -> None:

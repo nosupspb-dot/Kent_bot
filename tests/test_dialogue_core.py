@@ -31,6 +31,7 @@ from kent.resources.loader import load_prompts
 def response(**updates: object) -> str:
     value: dict[str, object] = {
         "reply_text": "Привет! Salut — это «привет».",
+        "delivery_mode": "text",
         "reply_language": "mixed",
         "correction": None,
         "used_memory_ids": [],
@@ -64,7 +65,7 @@ def test_canon_and_prompts_lock_personality() -> None:
         PERSONA_PROMPT_VERSION,
         DIALOGUE_POLICY_VERSION,
         RESPONSE_SCHEMA_VERSION,
-    ) == ("1", "1", "2", "3")
+    ) == ("1", "1", "2", "4")
 
 
 def test_missing_canon_field_fails_safely(tmp_path: Path) -> None:

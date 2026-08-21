@@ -44,6 +44,7 @@ def valid_reply(text: str = "Oui !") -> str:
     return json.dumps(
         {
             "reply_text": text,
+            "delivery_mode": "text",
             "reply_language": "mixed",
             "correction": None,
             "used_memory_ids": [],

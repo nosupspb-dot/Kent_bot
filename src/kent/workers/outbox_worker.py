@@ -5,6 +5,7 @@ import asyncio
 import logging
 
 from aiogram import Bot
+from aiogram.types import FSInputFile
 
 from kent.db import Database
 from kent.repositories import OutboxRepository
@@ -40,19 +41,42 @@ class OutboxWorker:
                 ).fetchone()
             if row is None or row[0] is None:
                 raise MissingTelegramChatError("telegram chat id is unavailable")
-            sent = await self._bot.send_message(chat_id=int(row[0]), text=item.payload)
+            if item.delivery_type == "voice":
+                if item.asset_path is None or item.asset_path == "pending":
+                    raise FileNotFoundError("voice asset is not ready")
+                sent = await self._bot.send_voice(
+                    chat_id=int(row[0]), voice=FSInputFile(item.asset_path)
+                )
+            else:
+                sent = await self._bot.send_message(
+                    chat_id=int(row[0]), text=item.payload
+                )
             self._outbox.confirm_sent(item.id, telegram_message_id=sent.message_id)
             with self._database.connect() as connection:
-                now = __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat()
-                connection.execute("UPDATE initiatives SET status='sent',sent_at=?,updated_at=? WHERE outbox_message_id=? AND status='generated'", (now, now, item.id))
+                now = (
+                    __import__("datetime")
+                    .datetime.now(__import__("datetime").UTC)
+                    .isoformat()
+                )
+                connection.execute(
+                    "UPDATE initiatives SET status='sent',sent_at=?,updated_at=? WHERE outbox_message_id=? AND status='generated'",
+                    (now, now, item.id),
+                )
+                connection.execute(
+                    "UPDATE voice_generations SET status='sent',updated_at=? WHERE outbox_message_id=?",
+                    (now, item.id),
+                )
             return True
         except asyncio.CancelledError:
             raise
         except Exception as exception:
             self._outbox.fail(item.id, exception)
             with self._database.connect() as connection:
-                connection.execute("""UPDATE initiatives SET status='failed',updated_at=CURRENT_TIMESTAMP
-                    WHERE outbox_message_id=? AND status='generated' AND (SELECT status FROM outbox_messages WHERE id=?)='failed'""", (item.id,item.id))
+                connection.execute(
+                    """UPDATE initiatives SET status='failed',updated_at=CURRENT_TIMESTAMP
+                    WHERE outbox_message_id=? AND status='generated' AND (SELECT status FROM outbox_messages WHERE id=?)='failed'""",
+                    (item.id, item.id),
+                )
             _LOGGER.warning(
                 "outbox delivery failed (outbox_id=%s, error_type=%s)",
                 item.id,

@@ -193,6 +193,8 @@ class OutboxService:
         text: str,
         idempotency_key: str,
         reply_to_message_id: int | None = None,
+        delivery_type: str = "text",
+        asset_path: str | None = None,
         now: datetime | None = None,
     ) -> int:
         current = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -203,6 +205,8 @@ class OutboxService:
                 text=text,
                 idempotency_key=idempotency_key,
                 reply_to_message_id=reply_to_message_id,
+                delivery_type=delivery_type,
+                asset_path=asset_path,
                 now=current.isoformat(),
             )
 
