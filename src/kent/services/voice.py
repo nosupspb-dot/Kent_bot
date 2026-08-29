@@ -2,14 +2,42 @@
 
 import sqlite3
 
+from kent.repositories import OutboxRepository
+
 
 def wants_voice(
-    delivery_mode: str, *, enabled: bool, mode: str, text: str, limit: int
+    delivery_mode: str,
+    *,
+    enabled: bool,
+    mode: str,
+    text: str,
+    limit: int,
+    user_text: str = "",
 ) -> bool:
     """Apply local availability, test override, and hard length safeguards."""
     if not enabled or mode == "off" or len(text) > limit:
         return False
+    if mode != "always" and _explicitly_requests_text(user_text):
+        return False
     return mode == "always" or delivery_mode == "voice"
+
+
+def _explicitly_requests_text(text: str) -> bool:
+    normalized = " ".join(text.casefold().replace("ё", "е").split())
+    return any(
+        phrase in normalized
+        for phrase in (
+            "ответь текстом",
+            "ответь письменно",
+            "напиши текстом",
+            "напиши сообщением",
+            "без голосового",
+            "не голосом",
+            "no voice",
+            "reply in text",
+            "text only",
+        )
+    )
 
 
 def enqueue_voice_generation(
@@ -48,6 +76,19 @@ def enqueue_voice_generation(
     if row is None:
         raise RuntimeError("voice generation enqueue failed")
     voice_id = int(row[0])
+    outbox_id = OutboxRepository().enqueue(
+        connection,
+        user_id=user_id,
+        text=transcript,
+        idempotency_key=f"voice-outbox:{voice_id}",
+        now=now,
+        delivery_type="voice",
+        asset_path="pending",
+    )
+    connection.execute(
+        "UPDATE voice_generations SET outbox_message_id=? WHERE id=?",
+        (outbox_id, voice_id),
+    )
     connection.execute(
         """INSERT INTO scheduled_jobs(user_id,job_type,due_at,payload_json,
         idempotency_key,created_at,updated_at) VALUES(?,'voice_synthesis',?, ?,?,?,?)
