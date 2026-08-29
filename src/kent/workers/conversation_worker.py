@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import sqlite3
 from datetime import UTC, datetime
 from time import monotonic
 
@@ -200,9 +201,17 @@ class ConversationWorker:
                     mode=self._voice_mode,
                     text=reply,
                     limit=self._voice_max_characters,
+                    user_text=next(
+                        (
+                            message.content
+                            for message in reversed(context.messages)
+                            if message.role == "user"
+                        ),
+                        "",
+                    ),
                 )
                 if voice:
-                    enqueue_voice_generation(
+                    voice_id = enqueue_voice_generation(
                         connection,
                         user_id=job.user_id,
                         source_type="conversation",
@@ -213,18 +222,28 @@ class ConversationWorker:
                         audio_format=self._tts_format,
                         now=completed_at,
                     )
-                    # Memory/disclosure commits follow the actual voice outbox later.
-                    outbox_id = self._outbox.enqueue(
-                        connection,
-                        user_id=job.user_id,
-                        text="Голос Кента синтезирован ИИ.",
-                        idempotency_key=f"voice-disclosure:{job.user_id}",
-                        now=completed_at,
+                    outbox_id = int(
+                        connection.execute(
+                            "SELECT outbox_message_id FROM voice_generations WHERE id=?",
+                            (voice_id,),
+                        ).fetchone()[0]
                     )
-                    connection.execute(
-                        "INSERT INTO voice_user_state(user_id,disclosure_sent,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET disclosure_sent=1,updated_at=excluded.updated_at",
-                        (job.user_id, completed_at),
-                    )
+                    disclosure = connection.execute(
+                        "SELECT disclosure_sent FROM voice_user_state WHERE user_id=?",
+                        (job.user_id,),
+                    ).fetchone()
+                    if disclosure is None or not disclosure[0]:
+                        self._outbox.enqueue(
+                            connection,
+                            user_id=job.user_id,
+                            text="Голос Кента синтезирован ИИ.",
+                            idempotency_key=f"voice-disclosure:{job.user_id}",
+                            now=completed_at,
+                        )
+                        connection.execute(
+                            "INSERT INTO voice_user_state(user_id,disclosure_sent,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET disclosure_sent=1,updated_at=excluded.updated_at",
+                            (job.user_id, completed_at),
+                        )
                 else:
                     outbox_id = self._outbox.enqueue(
                         connection,
@@ -295,7 +314,11 @@ class ConversationWorker:
                 )
             self._jobs.fail(job.id, exception)
             _LOGGER.warning(
-                "conversation job failed (job_id=%s, error_type=%s)", job.id, error_type
+                "conversation job failed (job_id=%s, error_type=%s, sqlite_errorname=%s, constraint_category=%s)",
+                job.id,
+                error_type,
+                getattr(exception, "sqlite_errorname", None),
+                "integrity" if isinstance(exception, sqlite3.IntegrityError) else None,
             )
             return True
 

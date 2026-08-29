@@ -185,7 +185,7 @@ class InitiativeWorker:
                     text=result.reply_text,
                     limit=self.voice_limit,
                 ):
-                    enqueue_voice_generation(
+                    voice_id = enqueue_voice_generation(
                         connection,
                         user_id=job.user_id,
                         source_type="initiative",
@@ -196,7 +196,12 @@ class InitiativeWorker:
                         audio_format=self.tts_format,
                         now=stamp,
                     )
-                    outbox_id = None
+                    outbox_id = int(
+                        connection.execute(
+                            "SELECT outbox_message_id FROM voice_generations WHERE id=?",
+                            (voice_id,),
+                        ).fetchone()[0]
+                    )
                 else:
                     outbox_id = self.outbox.enqueue(
                         connection,

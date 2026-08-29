@@ -244,7 +244,9 @@ class OutboxRepository:
                     (status = 'pending' AND (
                         next_attempt_at IS NULL OR next_attempt_at <= ?))
                     OR (status = 'processing' AND locked_at <= ?)
-                ) ORDER BY created_at, id LIMIT 1)
+                ) AND NOT (delivery_type = 'voice' AND
+                    (asset_path IS NULL OR asset_path = 'pending'))
+                ORDER BY created_at, id LIMIT 1)
             RETURNING id, user_id, text, attempts, delivery_type, asset_path""",
             (now, now, now, stale_before),
         ).fetchone()
