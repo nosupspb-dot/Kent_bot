@@ -78,7 +78,7 @@ class OutboxWorker:
                     (item.id, item.id),
                 )
             _LOGGER.warning(
-                "outbox delivery failed (outbox_id=%s, error_type=%s)",
+                "outbox delivery failed (outbox_id=%s, stage=delivery, error_type=%s)",
                 item.id,
                 type(exception).__name__,
             )

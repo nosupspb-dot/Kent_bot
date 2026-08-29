@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic
 
 from kent.db import Database
-from kent.repositories import OutboxRepository, ScheduledJobRepository
+from kent.repositories import ScheduledJobRepository
 from kent.services import ScheduledJobService
 from kent.services.tts import TTSProvider
 
@@ -74,10 +74,15 @@ class VoiceSynthesisWorker:
             raise
         except Exception as exc:
             with self.database.connect() as connection:
-                connection.execute(
+                failed = connection.execute(
                     "UPDATE voice_generations SET attempts=attempts+1,error_type=?,status=CASE WHEN attempts+1>=max_attempts THEN 'failed' ELSE 'pending' END,updated_at=? WHERE id=(SELECT json_extract(payload_json,'$.voice_generation_id') FROM scheduled_jobs WHERE id=?)",
                     (type(exc).__name__, datetime.now(UTC).isoformat(), job.id),
                 )
+                if failed.rowcount:
+                    connection.execute(
+                        "UPDATE outbox_messages SET status='failed',locked_at=NULL,next_attempt_at=NULL,updated_at=? WHERE id=(SELECT outbox_message_id FROM voice_generations WHERE id=(SELECT json_extract(payload_json,'$.voice_generation_id') FROM scheduled_jobs WHERE id=?)) AND (SELECT status FROM voice_generations WHERE id=(SELECT json_extract(payload_json,'$.voice_generation_id') FROM scheduled_jobs WHERE id=?))='failed'",
+                        (datetime.now(UTC).isoformat(), job.id, job.id),
+                    )
             self.jobs.fail(job.id, exc)
             _LOGGER.warning(
                 "voice synthesis failed (job_id=%s, error_type=%s)",
@@ -99,24 +104,21 @@ class VoiceSynthesisWorker:
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT user_id,transcript,outbox_message_id FROM voice_generations WHERE id=?",
+                "SELECT outbox_message_id FROM voice_generations WHERE id=?",
                 (voice_id,),
             ).fetchone()
             assert row is not None
-            outbox_id = OutboxRepository().enqueue(
-                connection,
-                user_id=int(row[0]),
-                text=str(row[1]),
-                idempotency_key=f"voice-outbox:{voice_id}",
-                now=now,
-                delivery_type="voice",
-                asset_path=str(path),
+            if row[0] is None:
+                raise RuntimeError("voice generation has no durable outbox")
+            outbox_id = int(row[0])
+            connection.execute(
+                "UPDATE outbox_messages SET asset_path=?,updated_at=? WHERE id=? AND delivery_type='voice'",
+                (str(path), now, outbox_id),
             )
             connection.execute(
-                "UPDATE voice_generations SET status='synthesized',local_audio_path=?,outbox_message_id=?,latency_ms=COALESCE(?,latency_ms),usage_input_tokens=COALESCE(?,usage_input_tokens),usage_output_tokens=COALESCE(?,usage_output_tokens),updated_at=? WHERE id=?",
+                "UPDATE voice_generations SET status='synthesized',local_audio_path=?,latency_ms=COALESCE(?,latency_ms),usage_input_tokens=COALESCE(?,usage_input_tokens),usage_output_tokens=COALESCE(?,usage_output_tokens),updated_at=? WHERE id=?",
                 (
                     str(path),
-                    outbox_id,
                     latency_ms,
                     input_tokens,
                     output_tokens,
