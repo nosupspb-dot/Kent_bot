@@ -184,6 +184,22 @@ class ScheduledJobRepository:
             (job_id, now, job_id),
         )
 
+    def fail_terminal(
+        self, connection: sqlite3.Connection, *, job_id: int, now: str, error_type: str
+    ) -> None:
+        """Fail claimed work without making another paid attempt possible."""
+        connection.execute(
+            """UPDATE scheduled_jobs
+            SET status = 'failed', locked_at = NULL, last_error_type = ?, updated_at = ?
+            WHERE id = ? AND status = 'processing'""",
+            (error_type, now, job_id),
+        )
+        connection.execute(
+            """UPDATE conversation_buffers SET state = 'failed', updated_at = ?
+            WHERE scheduled_job_id = ? AND state = 'processing'""",
+            (now, job_id),
+        )
+
 
 class OutboxRepository:
     """Persist responses until a transport confirms delivery."""
@@ -244,7 +260,9 @@ class OutboxRepository:
                     (status = 'pending' AND (
                         next_attempt_at IS NULL OR next_attempt_at <= ?))
                     OR (status = 'processing' AND locked_at <= ?)
-                ) ORDER BY created_at, id LIMIT 1)
+                ) AND NOT (delivery_type = 'voice' AND
+                    (asset_path IS NULL OR asset_path = 'pending'))
+                ORDER BY created_at, id LIMIT 1)
             RETURNING id, user_id, text, attempts, delivery_type, asset_path""",
             (now, now, now, stale_before),
         ).fetchone()

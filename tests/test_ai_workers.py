@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +34,8 @@ from kent.services.context_builder import (
     DialogueContext,
     DialogueMessage,
 )
-from kent.workers import ConversationWorker, OutboxWorker
+from kent.services.tts import SpeechAudio
+from kent.workers import ConversationWorker, OutboxWorker, VoiceSynthesisWorker
 
 
 def builder() -> ContextBuilder:
@@ -81,17 +83,23 @@ def buffer_messages(
     buffer_id = 0
     message_ids: list[int] = []
     with database.connect() as connection:
+        first_update_id = int(
+            connection.execute(
+                "SELECT COALESCE(MAX(update_id), 0) + 1 FROM telegram_updates"
+            ).fetchone()[0]
+        )
         for index, text in enumerate(texts, start=1):
+            update_id = first_update_id + index - 1
             connection.execute(
                 """INSERT INTO telegram_updates(update_id, telegram_user_id,
                 received_at, status) VALUES (?, 42, ?, 'processed')""",
-                (index, now.isoformat()),
+                (update_id, now.isoformat()),
             )
             cursor = connection.execute(
                 """INSERT INTO messages(user_id, telegram_update_id, direction,
                 message_type, text, created_at)
                 VALUES (?, ?, 'inbound', 'text', ?, ?)""",
-                (user_id, index, text, now.isoformat()),
+                (user_id, update_id, text, now.isoformat()),
             )
             assert cursor.lastrowid is not None
             message_ids.append(cursor.lastrowid)
@@ -181,6 +189,148 @@ def test_quick_messages_make_one_ordered_generation_and_outbox(
     assert outbox["text"] == "Oui !"
     assert outbox["idempotency_key"] == f"ai-job:{generation['scheduled_job_id']}"
     assert job["status"] == "sent"
+
+
+def test_auto_downgrades_ordinary_model_voice_without_second_llm_call(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["Как дела?"], now)
+    payload = json.loads(valid_reply("Salut !"))
+    payload["delivery_mode"] = "voice"
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(
+        return_value=AIResponse(json.dumps(payload), "resp_1", 5, 2)
+    )
+    ai.repair = AsyncMock()
+    worker = ConversationWorker(
+        database,
+        ai,
+        "gpt-test",
+        context_builder=builder(),
+        tts_enabled=True,
+        voice_mode="auto",
+    )
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=3)))
+    assert ai.generate.await_count == 1
+    with database.connect() as connection:
+        outbox = connection.execute(
+            "SELECT delivery_type,text FROM outbox_messages"
+        ).fetchone()
+        voice_count = connection.execute(
+            "SELECT COUNT(*) FROM voice_generations"
+        ).fetchone()[0]
+    assert tuple(outbox) == ("text", "Salut !")
+    assert voice_count == 0
+
+
+def test_three_delivered_voice_conversations_use_unique_real_outboxes(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    base = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    payload = json.loads(valid_reply())
+    payload["delivery_mode"] = "voice"
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(
+        side_effect=[
+            AIResponse(
+                json.dumps(payload | {"reply_text": f"Réponse {number}"}),
+                f"resp_{number}",
+                5,
+                2,
+            )
+            for number in (1, 2, 3)
+        ]
+    )
+    ai.repair = AsyncMock()
+    conversation = ConversationWorker(
+        database,
+        ai,
+        "gpt-test",
+        context_builder=builder(),
+        tts_enabled=True,
+        voice_mode="always",
+    )
+    provider = SimpleNamespace(
+        synthesize=AsyncMock(return_value=SpeechAudio(b"OggS-opus"))
+    )
+    bot = SimpleNamespace(
+        send_voice=AsyncMock(side_effect=lambda **_: SimpleNamespace(message_id=90)),
+        send_message=AsyncMock(side_effect=lambda **_: SimpleNamespace(message_id=91)),
+    )
+
+    for number in (1, 2, 3):
+        at = base + timedelta(minutes=number)
+        buffer_messages(database, user_id, [f"Message {number}"], at)
+        assert asyncio.run(conversation.process_once(at + timedelta(seconds=3)))
+        assert asyncio.run(
+            VoiceSynthesisWorker(
+                database, provider, str(tmp_path / "voice")
+            ).process_once()
+        )
+        delivery = OutboxWorker(database, cast(Bot, bot))
+        # First use also delivers the independent disclosure row.
+        while asyncio.run(delivery.process_once()):
+            pass
+
+    with database.connect() as connection:
+        voices = connection.execute(
+            "SELECT outbox_message_id,status FROM voice_generations ORDER BY id"
+        ).fetchall()
+        disclosure = connection.execute(
+            """SELECT id FROM outbox_messages
+            WHERE idempotency_key LIKE 'voice-disclosure:%'"""
+        ).fetchall()
+        memory_outboxes = {
+            int(row[0])
+            for row in connection.execute(
+                "SELECT outbox_message_id FROM memory_batches"
+            ).fetchall()
+        }
+    voice_outboxes = {int(row[0]) for row in voices}
+    assert len(voices) == len(voice_outboxes) == 3
+    assert {str(row[1]) for row in voices} == {"sent"}
+    assert provider.synthesize.await_count == 3
+    assert bot.send_voice.await_count == 3
+    assert len(disclosure) == 1
+    assert memory_outboxes == voice_outboxes
+    assert int(disclosure[0][0]) not in memory_outboxes
+
+
+def test_post_llm_persistence_failure_never_repeats_paid_generation(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["secret-user-text"], now)
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(
+        return_value=AIResponse(valid_reply("validated reply"), "resp_1", 5, 2)
+    )
+    ai.repair = AsyncMock()
+    worker = ConversationWorker(database, ai, "gpt-test", context_builder=builder())
+    worker._memory.create_batch = Mock(  # type: ignore[method-assign]
+        side_effect=sqlite3.IntegrityError("secret persistence details")
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.process_once(now + timedelta(seconds=3)))
+        assert not asyncio.run(worker.process_once(now + timedelta(seconds=10)))
+
+    assert ai.generate.await_count == 1
+    with database.connect() as connection:
+        job = connection.execute(
+            """SELECT status,last_error_type FROM scheduled_jobs
+            WHERE job_type='conversation'"""
+        ).fetchone()
+    assert tuple(job) == ("failed", "IntegrityError")
+    assert "stage=persistence" in caplog.text
+    assert "worker=conversation" in caplog.text
+    assert "secret-user-text" not in caplog.text
+    assert "secret persistence details" not in caplog.text
 
 
 def test_invalid_generation_is_repaired_once_and_metrics_are_summed(

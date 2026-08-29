@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import sqlite3
 from datetime import UTC, datetime
 from time import monotonic
 
@@ -22,7 +23,12 @@ from kent.services.memory_candidate_validator import (
     MemoryCandidateValidator,
     MemoryPrivacyPolicy,
 )
-from kent.services.voice import enqueue_voice_generation, wants_voice
+from kent.services.voice import (
+    enqueue_voice_generation,
+    record_spontaneous_voice,
+    strong_voice_reason,
+    wants_voice,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +84,8 @@ class ConversationWorker:
         job = self._jobs.claim_due(current, job_type="conversation")
         if job is None:
             return False
+        failure_stage = "pre_llm"
+        validated_reply_ready = False
         try:
             buffer_id = self._buffer_id(job.payload)
             with self._database.connect() as connection:
@@ -114,6 +122,7 @@ class ConversationWorker:
 
             started = monotonic()
             response = await self._ai_client.generate(context)
+            failure_stage = "post_llm"
             repair_attempted = False
             fallback_used = False
             validation_error: str | None = None
@@ -146,6 +155,8 @@ class ConversationWorker:
                 except ResponseValidationError:
                     fallback_used = True
                     reply = FALLBACK_REPLY
+            validated_reply_ready = True
+            failure_stage = "persistence"
             latency_ms = round((monotonic() - started) * 1000)
             completed_at = datetime.now(UTC).isoformat()
             with self._database.connect() as connection:
@@ -194,15 +205,38 @@ class ConversationWorker:
                         generation_id=generation_id,
                         used_event_ids=result.used_life_event_ids,
                     )
+                latest_user_text = next(
+                    (
+                        message.content
+                        for message in reversed(context.messages)
+                        if message.role == "user"
+                    ),
+                    "",
+                )
                 voice = not fallback_used and wants_voice(
                     result.delivery_mode,
                     enabled=self._tts_enabled,
                     mode=self._voice_mode,
                     text=reply,
                     limit=self._voice_max_characters,
+                    user_text=latest_user_text,
+                    connection=connection,
+                    user_id=job.user_id,
+                    source_type="conversation",
+                    now=completed_at,
                 )
                 if voice:
-                    enqueue_voice_generation(
+                    if self._voice_mode != "always" and not strong_voice_reason(
+                        latest_user_text
+                    ):
+                        record_spontaneous_voice(
+                            connection,
+                            user_id=job.user_id,
+                            source_type="conversation",
+                            source_id=job.id,
+                            now=completed_at,
+                        )
+                    voice_id = enqueue_voice_generation(
                         connection,
                         user_id=job.user_id,
                         source_type="conversation",
@@ -213,18 +247,28 @@ class ConversationWorker:
                         audio_format=self._tts_format,
                         now=completed_at,
                     )
-                    # Memory/disclosure commits follow the actual voice outbox later.
-                    outbox_id = self._outbox.enqueue(
-                        connection,
-                        user_id=job.user_id,
-                        text="Голос Кента синтезирован ИИ.",
-                        idempotency_key=f"voice-disclosure:{job.user_id}",
-                        now=completed_at,
+                    outbox_id = int(
+                        connection.execute(
+                            "SELECT outbox_message_id FROM voice_generations WHERE id=?",
+                            (voice_id,),
+                        ).fetchone()[0]
                     )
-                    connection.execute(
-                        "INSERT INTO voice_user_state(user_id,disclosure_sent,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET disclosure_sent=1,updated_at=excluded.updated_at",
-                        (job.user_id, completed_at),
-                    )
+                    disclosure = connection.execute(
+                        "SELECT disclosure_sent FROM voice_user_state WHERE user_id=?",
+                        (job.user_id,),
+                    ).fetchone()
+                    if disclosure is None or not disclosure[0]:
+                        self._outbox.enqueue(
+                            connection,
+                            user_id=job.user_id,
+                            text="Голос Кента синтезирован ИИ.",
+                            idempotency_key=f"voice-disclosure:{job.user_id}",
+                            now=completed_at,
+                        )
+                        connection.execute(
+                            "INSERT INTO voice_user_state(user_id,disclosure_sent,updated_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET disclosure_sent=1,updated_at=excluded.updated_at",
+                            (job.user_id, completed_at),
+                        )
                 else:
                     outbox_id = self._outbox.enqueue(
                         connection,
@@ -289,13 +333,31 @@ class ConversationWorker:
         except Exception as exception:
             error_type = type(exception).__name__
             failed_at = datetime.now(UTC).isoformat()
-            with self._database.connect() as connection:
-                self._generations.fail(
-                    connection, job_id=job.id, error_type=error_type, now=failed_at
-                )
-            self._jobs.fail(job.id, exception)
+            if validated_reply_ready:
+                with self._database.connect() as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    self._generations.fail(
+                        connection, job_id=job.id, error_type=error_type, now=failed_at
+                    )
+                    ScheduledJobRepository().fail_terminal(
+                        connection,
+                        job_id=job.id,
+                        error_type=error_type,
+                        now=failed_at,
+                    )
+            else:
+                with self._database.connect() as connection:
+                    self._generations.fail(
+                        connection, job_id=job.id, error_type=error_type, now=failed_at
+                    )
+                self._jobs.fail(job.id, exception)
             _LOGGER.warning(
-                "conversation job failed (job_id=%s, error_type=%s)", job.id, error_type
+                "conversation job failed (worker=conversation, job_id=%s, stage=%s, error_type=%s, sqlite_errorname=%s, constraint_category=%s)",
+                job.id,
+                failure_stage,
+                error_type,
+                getattr(exception, "sqlite_errorname", None),
+                "integrity" if isinstance(exception, sqlite3.IntegrityError) else None,
             )
             return True
 

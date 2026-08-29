@@ -11,7 +11,11 @@ from kent.repositories import OutboxRepository, ScheduledJobRepository
 from kent.services import ScheduledJobService
 from kent.services.context_builder import DialogueContext, DialogueMessage
 from kent.services.initiative_engine import InitiativeCandidate, InitiativeEngine
-from kent.services.voice import enqueue_voice_generation, wants_voice
+from kent.services.voice import (
+    enqueue_voice_generation,
+    record_spontaneous_voice,
+    wants_voice,
+)
 
 
 def _conversation_suppression_window(runtime_mode: str) -> timedelta:
@@ -184,8 +188,20 @@ class InitiativeWorker:
                     mode=self.voice_mode,
                     text=result.reply_text,
                     limit=self.voice_limit,
+                    connection=connection,
+                    user_id=job.user_id,
+                    source_type="initiative",
+                    now=stamp,
                 ):
-                    enqueue_voice_generation(
+                    if self.voice_mode != "always":
+                        record_spontaneous_voice(
+                            connection,
+                            user_id=job.user_id,
+                            source_type="initiative",
+                            source_id=initiative_id,
+                            now=stamp,
+                        )
+                    voice_id = enqueue_voice_generation(
                         connection,
                         user_id=job.user_id,
                         source_type="initiative",
@@ -196,7 +212,12 @@ class InitiativeWorker:
                         audio_format=self.tts_format,
                         now=stamp,
                     )
-                    outbox_id = None
+                    outbox_id = int(
+                        connection.execute(
+                            "SELECT outbox_message_id FROM voice_generations WHERE id=?",
+                            (voice_id,),
+                        ).fetchone()[0]
+                    )
                 else:
                     outbox_id = self.outbox.enqueue(
                         connection,
