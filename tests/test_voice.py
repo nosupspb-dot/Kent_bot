@@ -1,7 +1,7 @@
 """Voice v1 stays durable and completely offline under test."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -12,7 +12,11 @@ from aiogram import Bot
 from kent.ai.response import OPENAI_RESPONSE_SCHEMA, RESPONSE_SCHEMA
 from kent.db import Database
 from kent.services.tts import SpeechAudio
-from kent.services.voice import enqueue_voice_generation, wants_voice
+from kent.services.voice import (
+    enqueue_voice_generation,
+    record_spontaneous_voice,
+    wants_voice,
+)
 from kent.workers import OutboxWorker, VoiceSynthesisWorker
 
 
@@ -55,6 +59,115 @@ def test_voice_decision_respects_disabled_mode_override_and_limit() -> None:
         limit=600,
         user_text="без голосового",
     )
+    assert wants_voice(
+        "voice",
+        enabled=True,
+        mode="auto",
+        text="Aujourd'hui",
+        limit=600,
+        user_text="Как произнести aujourd’hui?",
+    )
+    assert wants_voice(
+        "voice",
+        enabled=True,
+        mode="auto",
+        text="Хорошо",
+        limit=600,
+        user_text="Скажи это голосом",
+    )
+    assert not wants_voice(
+        "voice",
+        enabled=True,
+        mode="auto",
+        text="Salut, ça va ?",
+        limit=600,
+        user_text="Как дела?",
+    )
+
+
+def test_spontaneous_voice_rarity_is_persisted_and_restart_safe(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded(tmp_path)
+    now = datetime(2026, 8, 29, 12, tzinfo=UTC)
+    with database.connect() as connection:
+        for number in range(15):
+            connection.execute(
+                """INSERT INTO outbox_messages(user_id,text,idempotency_key,status,
+                sent_at,created_at,updated_at) VALUES(?,?,?,'sent',?,?,?)""",
+                (
+                    user_id,
+                    f"reply {number}",
+                    f"reply:{number}",
+                    (now - timedelta(hours=2)).isoformat(),
+                    (now - timedelta(hours=2)).isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        assert wants_voice(
+            "voice",
+            enabled=True,
+            mode="auto",
+            text="ordinary",
+            limit=600,
+            connection=connection,
+            user_id=user_id,
+            now=now.isoformat(),
+        )
+        record_spontaneous_voice(
+            connection,
+            user_id=user_id,
+            source_type="conversation",
+            source_id=100,
+            now=now.isoformat(),
+        )
+    # A new connection models a process restart; the 24-hour gate remains closed.
+    with database.connect() as connection:
+        assert not wants_voice(
+            "voice",
+            enabled=True,
+            mode="auto",
+            text="ordinary",
+            limit=600,
+            connection=connection,
+            user_id=user_id,
+            now=(now + timedelta(hours=23)).isoformat(),
+        )
+
+
+def test_initiative_voice_is_limited_to_once_per_seven_days(tmp_path: Path) -> None:
+    database, user_id = seeded(tmp_path)
+    now = datetime(2026, 8, 29, 12, tzinfo=UTC)
+    with database.connect() as connection:
+        assert wants_voice(
+            "voice",
+            enabled=True,
+            mode="auto",
+            text="initiative",
+            limit=600,
+            connection=connection,
+            user_id=user_id,
+            source_type="initiative",
+            now=now.isoformat(),
+        )
+        record_spontaneous_voice(
+            connection,
+            user_id=user_id,
+            source_type="initiative",
+            source_id=200,
+            now=now.isoformat(),
+        )
+        assert not wants_voice(
+            "voice",
+            enabled=True,
+            mode="auto",
+            text="initiative",
+            limit=600,
+            connection=connection,
+            user_id=user_id,
+            source_type="initiative",
+            now=(now + timedelta(days=6)).isoformat(),
+        )
 
 
 def test_structured_output_v4_requires_delivery_mode() -> None:

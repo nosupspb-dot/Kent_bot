@@ -23,7 +23,12 @@ from kent.services.memory_candidate_validator import (
     MemoryCandidateValidator,
     MemoryPrivacyPolicy,
 )
-from kent.services.voice import enqueue_voice_generation, wants_voice
+from kent.services.voice import (
+    enqueue_voice_generation,
+    record_spontaneous_voice,
+    strong_voice_reason,
+    wants_voice,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -200,22 +205,37 @@ class ConversationWorker:
                         generation_id=generation_id,
                         used_event_ids=result.used_life_event_ids,
                     )
+                latest_user_text = next(
+                    (
+                        message.content
+                        for message in reversed(context.messages)
+                        if message.role == "user"
+                    ),
+                    "",
+                )
                 voice = not fallback_used and wants_voice(
                     result.delivery_mode,
                     enabled=self._tts_enabled,
                     mode=self._voice_mode,
                     text=reply,
                     limit=self._voice_max_characters,
-                    user_text=next(
-                        (
-                            message.content
-                            for message in reversed(context.messages)
-                            if message.role == "user"
-                        ),
-                        "",
-                    ),
+                    user_text=latest_user_text,
+                    connection=connection,
+                    user_id=job.user_id,
+                    source_type="conversation",
+                    now=completed_at,
                 )
                 if voice:
+                    if self._voice_mode != "always" and not strong_voice_reason(
+                        latest_user_text
+                    ):
+                        record_spontaneous_voice(
+                            connection,
+                            user_id=job.user_id,
+                            source_type="conversation",
+                            source_id=job.id,
+                            now=completed_at,
+                        )
                     voice_id = enqueue_voice_generation(
                         connection,
                         user_id=job.user_id,

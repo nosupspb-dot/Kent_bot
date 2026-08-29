@@ -191,6 +191,41 @@ def test_quick_messages_make_one_ordered_generation_and_outbox(
     assert job["status"] == "sent"
 
 
+def test_auto_downgrades_ordinary_model_voice_without_second_llm_call(
+    tmp_path: Path,
+) -> None:
+    database, user_id = seeded_database(tmp_path)
+    now = datetime(2026, 8, 3, 12, tzinfo=UTC)
+    buffer_messages(database, user_id, ["Как дела?"], now)
+    payload = json.loads(valid_reply("Salut !"))
+    payload["delivery_mode"] = "voice"
+    ai = Mock(spec=OpenAIClient)
+    ai.generate = AsyncMock(
+        return_value=AIResponse(json.dumps(payload), "resp_1", 5, 2)
+    )
+    ai.repair = AsyncMock()
+    worker = ConversationWorker(
+        database,
+        ai,
+        "gpt-test",
+        context_builder=builder(),
+        tts_enabled=True,
+        voice_mode="auto",
+    )
+
+    assert asyncio.run(worker.process_once(now + timedelta(seconds=3)))
+    assert ai.generate.await_count == 1
+    with database.connect() as connection:
+        outbox = connection.execute(
+            "SELECT delivery_type,text FROM outbox_messages"
+        ).fetchone()
+        voice_count = connection.execute(
+            "SELECT COUNT(*) FROM voice_generations"
+        ).fetchone()[0]
+    assert tuple(outbox) == ("text", "Salut !")
+    assert voice_count == 0
+
+
 def test_three_delivered_voice_conversations_use_unique_real_outboxes(
     tmp_path: Path,
 ) -> None:
@@ -217,7 +252,7 @@ def test_three_delivered_voice_conversations_use_unique_real_outboxes(
         "gpt-test",
         context_builder=builder(),
         tts_enabled=True,
-        voice_mode="auto",
+        voice_mode="always",
     )
     provider = SimpleNamespace(
         synthesize=AsyncMock(return_value=SpeechAudio(b"OggS-opus"))
