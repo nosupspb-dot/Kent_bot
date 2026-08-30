@@ -42,9 +42,11 @@ from kent.services.life_context_selector import LifeContextSelector
 from kent.services.memory_candidate_validator import MemoryCandidateValidator
 from kent.services.memory_selector import MemorySelector
 from kent.services.response_delay_planner import ResponseDelayPlanner
+from kent.services.stt import OpenAISTTProvider
 from kent.services.tts import OpenAITTSProvider
 from kent.services.urgency_classifier import UrgencyClassifier
 from kent.workers import (
+    AiogramTelegramFileProvider,
     ConversationWorker,
     InitiativePlannerWorker,
     InitiativeWorker,
@@ -53,6 +55,7 @@ from kent.workers import (
     MemoryCommitWorker,
     OutboxWorker,
     VoiceSynthesisWorker,
+    VoiceTranscriptionWorker,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -156,6 +159,9 @@ async def run_async(config: AppConfig) -> None:
         buffer_service,
         state_service,
         schedule_service,
+        stt_enabled=config.kent_stt_enabled,
+        stt_model=config.kent_stt_model,
+        stt_max_duration_seconds=config.kent_stt_max_duration_seconds,
     )
     bot, dispatcher = create_telegram(
         token,
@@ -174,10 +180,13 @@ async def run_async(config: AppConfig) -> None:
             "storyline_rules_version": STORYLINE_RULES_VERSION,
             "initiative_policy_version": INITIATIVE_POLICY_VERSION,
             "voice_policy_version": VOICE_POLICY_VERSION,
+            "stt_enabled": config.kent_stt_enabled,
+            "stt_model": config.kent_stt_model,
         },
     )
     ai_client: OpenAIClient | None = None
     tts_provider: OpenAITTSProvider | None = None
+    stt_provider: OpenAISTTProvider | None = None
     tasks: list[asyncio.Task[None]] = []
     try:
         if config.openai_api_key is not None:
@@ -246,6 +255,23 @@ async def run_async(config: AppConfig) -> None:
                         name="voice-synthesis-worker",
                     )
                 )
+            if config.kent_stt_enabled:
+                stt_provider = OpenAISTTProvider(
+                    config.require_openai_api_key(), config.kent_stt_model
+                )
+                tasks.append(
+                    asyncio.create_task(
+                        _supervise_worker(
+                            "voice-transcription-worker",
+                            lambda: VoiceTranscriptionWorker(
+                                database, stt_provider,
+                                AiogramTelegramFileProvider(bot), service,
+                                config.kent_stt_directory,
+                            ).run(),
+                        ),
+                        name="voice-transcription-worker",
+                    )
+                )
         tasks.append(
             asyncio.create_task(
                 _supervise_worker(
@@ -309,6 +335,8 @@ async def run_async(config: AppConfig) -> None:
             await ai_client.close()
         if tts_provider is not None:
             await tts_provider.close()
+        if stt_provider is not None:
+            await stt_provider.close()
 
 
 def run(config: AppConfig) -> None:

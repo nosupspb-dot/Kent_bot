@@ -262,6 +262,20 @@ KENT_TTS_ENABLED=true KENT_VOICE_MODE=always KENT_TTS_MODEL=gpt-4o-mini-tts KENT
 Send a short ordinary message. After confirming the voice bubble, stop the process
 and restart with `KENT_VOICE_MODE=auto`. Offline commands remain text-only.
 
+### Inbound voice (STT)
+
+Voice Input v1 is opt-in and only transcribes Telegram OGG/OPUS voice messages. It
+does not translate or analyze pronunciation, accent, intonation, emotion, or audio
+quality. The transcript enters the same durable conversation pipeline as text, and
+the temporary audio file is deleted after transcription or terminal failure.
+
+```bash
+KENT_STT_ENABLED=true KENT_STT_MODEL=gpt-transcribe \
+KENT_STT_DIRECTORY=data/incoming_voice KENT_STT_MAX_DURATION_SECONDS=300 python -m kent
+```
+
+`OPENAI_API_KEY` must be configured. The default is `KENT_STT_ENABLED=false`.
+
 ### Initiative Engine (Stage 6)
 
 Initiatives are planned locally without an OpenAI call and persist in `scheduled_jobs`
