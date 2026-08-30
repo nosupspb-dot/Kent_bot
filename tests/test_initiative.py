@@ -34,6 +34,14 @@ def sent(connection: sqlite3.Connection, user: int, when: datetime, key: str, re
     )
 
 
+def ignored(connection: sqlite3.Connection, user: int, when: datetime, key: str, reason: str = "life_event") -> None:
+    connection.execute(
+        """INSERT INTO initiatives(user_id,reason_type,planned_at,status,sent_at,replied_at,ignored_at,idempotency_key,created_at,updated_at)
+        VALUES (?,?,?,'ignored',?,NULL,?,?,?,?)""",
+        (user, reason, when.isoformat(), when.isoformat(), when.isoformat(), key, when.isoformat(), when.isoformat()),
+    )
+
+
 def test_job_types_are_claimed_separately(tmp_path: Path) -> None:
     database, user = setup(tmp_path)
     now = datetime(2026, 8, 19, 12, tzinfo=UTC)
@@ -92,6 +100,57 @@ def test_ignored_suppression_and_user_reset(tmp_path: Path) -> None:
         engine.reconcile_user_activity(connection, user, now + timedelta(minutes=1))
         reset = connection.execute("SELECT ignored_streak,suppress_until FROM initiative_user_state WHERE user_id=?", (user,)).fetchone()
         assert reset is not None and tuple(reset) == (0, None)
+
+
+def test_ignored_blocks_only_during_suppression_then_allows_again(tmp_path: Path) -> None:
+    database, user = setup(tmp_path)
+    engine = InitiativeEngine("UTC", "fast_test")
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+    candidate = InitiativeCandidate("life_event", 1, "x")
+    with database.connect() as connection:
+        sent(connection, user, now - timedelta(hours=25), "unanswered", replied=False)
+        engine.plan_user(connection, user, now)
+        row = connection.execute("SELECT status,ignored_at FROM initiatives WHERE idempotency_key='unanswered'").fetchone()
+        state = connection.execute("SELECT suppress_until FROM initiative_user_state WHERE user_id=?", (user,)).fetchone()
+        assert row is not None and tuple(row)[0] == "ignored" and row[1] is not None
+        assert state is not None and state[0] is not None
+        assert not engine.allowed(connection, user, now + timedelta(hours=1), candidate)
+        after_suppression = datetime.fromisoformat(str(state[0])) + timedelta(seconds=1)
+        assert engine.allowed(connection, user, after_suppression, candidate)
+
+
+def test_ignored_with_null_reply_does_not_permanently_block_allowed(tmp_path: Path) -> None:
+    database, user = setup(tmp_path)
+    engine = InitiativeEngine("UTC", "fast_test")
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+    with database.connect() as connection:
+        ignored(connection, user, now - timedelta(days=2), "old-ignored")
+        assert engine.allowed(connection, user, now, InitiativeCandidate("life_event", 1, "x"))
+
+
+def test_user_message_after_ignored_resets_state_and_allows_future_initiative(tmp_path: Path) -> None:
+    database, user = setup(tmp_path)
+    engine = InitiativeEngine("UTC", "fast_test")
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+    with database.connect() as connection:
+        ignored(connection, user, now - timedelta(days=2), "ignored-before-return")
+        connection.execute(
+            "INSERT INTO initiative_user_state(user_id,ignored_streak,suppress_until,updated_at) VALUES (?,?,?,?)",
+            (user, 2, (now + timedelta(hours=72)).isoformat(), now.isoformat()),
+        )
+        engine.reconcile_user_activity(connection, user, now)
+        state = connection.execute("SELECT ignored_streak,suppress_until FROM initiative_user_state WHERE user_id=?", (user,)).fetchone()
+        assert state is not None and tuple(state) == (0, None)
+        assert engine.allowed(connection, user, now, InitiativeCandidate("life_event", 1, "x"))
+
+
+def test_fresh_unanswered_sent_initiative_still_blocks_new_one(tmp_path: Path) -> None:
+    database, user = setup(tmp_path)
+    engine = InitiativeEngine("UTC", "fast_test")
+    now = datetime(2026, 8, 19, 15, tzinfo=UTC)
+    with database.connect() as connection:
+        sent(connection, user, now - timedelta(hours=1), "fresh-unanswered", replied=False)
+        assert not engine.allowed(connection, user, now, InitiativeCandidate("life_event", 1, "x"))
 
 
 def test_night_is_blocked_in_production() -> None:
