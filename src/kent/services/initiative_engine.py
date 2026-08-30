@@ -89,12 +89,13 @@ class InitiativeEngine:
             return False
         if candidate.reason_type == "check_in" and connection.execute("SELECT 1 FROM initiatives WHERE user_id=? AND reason_type='check_in' AND sent_at>=? LIMIT 1", (user_id, week.isoformat())).fetchone():
             return False
-        last = connection.execute("SELECT sent_at,replied_at,reason_type FROM initiatives WHERE user_id=? AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1", (user_id,)).fetchone()
-        if last and last[1] is None:
+        outstanding = connection.execute("SELECT 1 FROM initiatives WHERE user_id=? AND status='sent' AND replied_at IS NULL LIMIT 1", (user_id,)).fetchone()
+        if outstanding:
             return False
+        last = connection.execute("SELECT sent_at,replied_at,reason_type,status FROM initiatives WHERE user_id=? AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1", (user_id,)).fetchone()
         if int(daily) == 1 and last:
             sent = datetime.fromisoformat(str(last[0]))
-            if not last[1] or at - sent < timedelta(hours=3) or str(last[2]) == candidate.reason_type:
+            if at - sent < timedelta(hours=3) or str(last[2]) == candidate.reason_type:
                 return False
         return True
 
