@@ -97,6 +97,15 @@ async def text_handler(message: Message) -> None:
     return None
 
 
+async def voice_handler(
+    message: Message, incoming_service: IncomingMessageService
+) -> Message | None:
+    """Acknowledge only the explicitly disabled feature; work is durable otherwise."""
+    if not incoming_service.stt_enabled:
+        return await message.answer("Голосовые пока отключены.")
+    return None
+
+
 async def unsupported_handler(message: Message) -> Message:
     """Reject attachments without downloading them."""
     return await message.answer(UNSUPPORTED_MESSAGE)
@@ -135,6 +144,7 @@ def create_router() -> Router:
     router.message.register(forget_handler, Command("forget"))
     router.message.register(privacy_handler, Command("privacy"))
     router.message.register(text_handler, F.text & (F.text.strip() != ""))
+    router.message.register(voice_handler, F.voice)
     router.message.register(unsupported_handler)
     router.errors.register(error_handler)
     return router

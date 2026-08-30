@@ -33,6 +33,8 @@ def status_message(
     delay_rules_version: str = "1",
     storyline_rules_version: str = "1",
     kent_activity: str = "неизвестно",
+    stt_enabled: bool = False,
+    stt_model: str = "gpt-transcribe",
 ) -> str:
     """Build a safe status report which never contains credentials."""
     ai = f"подключён (модель: {model})" if ai_configured else "не настроен"
@@ -42,6 +44,7 @@ AI: {ai}.
 Runtime mode: {runtime_mode}.
 Версии: канон {canon_version}, промпт {prompt_version}, схема {schema_version}, memory policy {memory_policy_version}, life policy {life_policy_version}, schedule rules {schedule_rules_version}, delay rules {delay_rules_version}, storyline rules {storyline_rules_version}.
 Текущее занятие Кента: {kent_activity}.
+STT: {'on' if stt_enabled else 'off'} (модель: {stt_model}).
 Долговременная память доступна; инициативы и Learning Engine ещё не реализованы."""
 
 

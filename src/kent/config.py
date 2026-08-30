@@ -75,6 +75,10 @@ class AppConfig:
     kent_voice_mode: str = "auto"
     kent_voice_max_characters: int = 600
     kent_voice_directory: str = "data/voice"
+    kent_stt_enabled: bool = False
+    kent_stt_model: str = "gpt-transcribe"
+    kent_stt_directory: str = "data/incoming_voice"
+    kent_stt_max_duration_seconds: int = 300
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "AppConfig":
@@ -183,6 +187,16 @@ class AppConfig:
         kent_voice_mode = values.get("KENT_VOICE_MODE", "auto").strip().lower()
         kent_voice_max_characters = int(values.get("KENT_VOICE_MAX_CHARACTERS", "600"))
         kent_voice_directory = values.get("KENT_VOICE_DIRECTORY", "data/voice").strip()
+        kent_stt_enabled = values.get("KENT_STT_ENABLED", "false").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        kent_stt_model = values.get("KENT_STT_MODEL", "gpt-transcribe").strip()
+        kent_stt_directory = values.get(
+            "KENT_STT_DIRECTORY", "data/incoming_voice"
+        ).strip()
+        kent_stt_max_duration_seconds = int(
+            values.get("KENT_STT_MAX_DURATION_SECONDS", "300")
+        )
         if telegram_bot_token is not None:
             telegram_bot_token = telegram_bot_token.strip() or None
         if openai_api_key is not None:
@@ -226,6 +240,9 @@ class AppConfig:
             or kent_voice_max_characters < 1
         ):
             raise ValueError("TTS settings must be non-empty and voice limit positive")
+        if (not kent_stt_model or not kent_stt_directory
+                or kent_stt_max_duration_seconds < 1):
+            raise ValueError("STT settings must be non-empty and duration positive")
         if (
             min(
                 life_maintenance_interval_seconds,
@@ -305,6 +322,10 @@ class AppConfig:
             kent_voice_mode=kent_voice_mode,
             kent_voice_max_characters=kent_voice_max_characters,
             kent_voice_directory=kent_voice_directory,
+            kent_stt_enabled=kent_stt_enabled,
+            kent_stt_model=kent_stt_model,
+            kent_stt_directory=kent_stt_directory,
+            kent_stt_max_duration_seconds=kent_stt_max_duration_seconds,
         )
 
     def require_telegram_bot_token(self) -> str:

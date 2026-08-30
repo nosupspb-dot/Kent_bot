@@ -2,6 +2,7 @@
 # ruff: noqa: E501
 """Transactional persistence around Telegram update handling."""
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
@@ -39,6 +40,10 @@ class IncomingMessageService:
         buffer_service: ConversationBufferService | None = None,
         kent_state_service: KentStateService | None = None,
         kent_schedule_service: KentScheduleService | None = None,
+        *,
+        stt_enabled: bool = False,
+        stt_model: str = "gpt-transcribe",
+        stt_max_duration_seconds: int = 300,
     ) -> None:
         self._database = database
         self._users = users
@@ -51,6 +56,9 @@ class IncomingMessageService:
         self._memory = MemoryRepository()
         self._kent_state_service = kent_state_service
         self._kent_schedule_service = kent_schedule_service
+        self.stt_enabled = stt_enabled
+        self._stt_model = stt_model
+        self._stt_max_duration_seconds = stt_max_duration_seconds
 
     def register(self, update: Update) -> bool:
         """Persist an update and inbound text; return false for a duplicate id."""
@@ -83,31 +91,58 @@ class IncomingMessageService:
                     updated_at=now,
                 )
                 if message is not None and message.text is not None:
-                    message_id = self._messages.add(
-                        connection,
-                        user_id=user_id,
-                        telegram_update_id=update.update_id,
-                        direction="inbound",
-                        message_type="text",
-                        text=message.text,
-                        telegram_message_id=message.message_id,
-                        created_at=message.date.astimezone(UTC).isoformat(),
+                    self.ingest_inbound_message(
+                        connection, user_id=user_id, telegram_update_id=update.update_id,
+                        telegram_message_id=message.message_id, message_type="text",
+                        text=message.text, message_at=message.date.astimezone(UTC),
                     )
-                    current = datetime.now(UTC)
-                    stamp = current.isoformat()
-                    connection.execute("""INSERT INTO initiative_user_state(user_id,ignored_streak,last_user_message_at,updated_at)
-                        VALUES (?,0,?,?) ON CONFLICT(user_id) DO UPDATE SET ignored_streak=0,suppress_until=NULL,last_user_message_at=excluded.last_user_message_at,updated_at=excluded.updated_at""", (user_id,stamp,stamp))
-                    connection.execute("UPDATE initiatives SET replied_at=?,updated_at=? WHERE user_id=? AND status='sent' AND replied_at IS NULL AND sent_at<?", (stamp,stamp,user_id,stamp))
-                    if not message.text.lstrip().startswith("/"):
-                        self._buffer_service.append_in_connection(
-                            connection,
-                            user_id=user_id,
-                            message_id=message_id,
-                            message_text=message.text,
-                            message_at=message.date.astimezone(UTC),
-                            now=current,
+                elif message is not None and message.voice is not None and self.stt_enabled:
+                    if message.voice.duration > self._stt_max_duration_seconds:
+                        return True
+                    cursor = connection.execute(
+                        """INSERT INTO voice_transcriptions(user_id,telegram_update_id,
+                        telegram_message_id,telegram_file_id,telegram_file_unique_id,
+                        duration_seconds,model,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(telegram_update_id) DO NOTHING""",
+                        (user_id, update.update_id, message.message_id,
+                         message.voice.file_id, message.voice.file_unique_id,
+                         message.voice.duration, self._stt_model, now, now),
+                    )
+                    if cursor.lastrowid is not None:
+                        voice_id = cursor.lastrowid
+                        connection.execute(
+                            """INSERT INTO scheduled_jobs(user_id,job_type,due_at,
+                            payload_json,idempotency_key,created_at,updated_at)
+                            VALUES (?,'voice_transcription',?,?,?, ?,?)
+                            ON CONFLICT(idempotency_key) DO NOTHING""",
+                            (user_id, now, json.dumps({"voice_transcription_id": voice_id}),
+                             f"voice-transcription:{update.update_id}", now, now),
                         )
         return True
+
+    def ingest_inbound_message(
+        self, connection: sqlite3.Connection, *, user_id: int,
+        telegram_update_id: int, telegram_message_id: int,
+        message_type: str, text: str, message_at: datetime,
+    ) -> int:
+        """Use one transaction-local ingestion path for text and transcripts."""
+        message_id = self._messages.add(
+            connection, user_id=user_id, telegram_update_id=telegram_update_id,
+            direction="inbound", message_type=message_type, text=text,
+            telegram_message_id=telegram_message_id,
+            created_at=message_at.astimezone(UTC).isoformat(),
+        )
+        current = datetime.now(UTC)
+        stamp = current.isoformat()
+        connection.execute("""INSERT INTO initiative_user_state(user_id,ignored_streak,last_user_message_at,updated_at)
+            VALUES (?,0,?,?) ON CONFLICT(user_id) DO UPDATE SET ignored_streak=0,suppress_until=NULL,last_user_message_at=excluded.last_user_message_at,updated_at=excluded.updated_at""", (user_id,stamp,stamp))
+        connection.execute("UPDATE initiatives SET replied_at=?,updated_at=? WHERE user_id=? AND status='sent' AND replied_at IS NULL AND sent_at<?", (stamp,stamp,user_id,stamp))
+        if not text.lstrip().startswith("/"):
+            self._buffer_service.append_in_connection(
+                connection, user_id=user_id, message_id=message_id,
+                message_text=text, message_at=message_at, now=current,
+            )
+        return message_id
 
     def kent_text(self) -> str:
         if self._kent_state_service is None:
@@ -147,6 +182,8 @@ class IncomingMessageService:
             delay_rules_version=str(kwargs.get("delay_rules_version", "1")),
             storyline_rules_version=str(kwargs.get("storyline_rules_version", "1")),
             kent_activity=activity,
+            stt_enabled=bool(kwargs.get("stt_enabled", False)),
+            stt_model=str(kwargs.get("stt_model", "gpt-transcribe")),
         )
 
     def memory_text(self, telegram_user_id: int) -> str:

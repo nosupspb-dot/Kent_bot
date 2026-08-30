@@ -90,6 +90,7 @@ def test_initialization_applies_named_sql_migration_and_enables_wal(
             "007_initiative.sql",
             "008_voice.sql",
             "009_voice_rarity.sql",
+            "010_voice_input.sql",
         ]
         assert table_columns(connection, "users") == [
             "id",
